@@ -1,7 +1,8 @@
 name: Release
 
-# Push a tag `v*` (e.g. v1.0.0) to run tests and publish to npm.
-# Required secret: NPM_TOKEN (automation token, npmjs.com → Access Tokens).
+# Push a tag `v*` (e.g. v1.0.1) to run tests and publish to npm.
+# Publishing uses npm Trusted Publishing (OIDC) — no NPM_TOKEN secret needed.
+# The GitHub repository/package link is configured in npm package settings.
 
 on:
   push:
@@ -11,7 +12,8 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     permissions:
-      contents: write # create the GitHub Release
+      contents: write        # create the GitHub Release
+      id-token: write        # npm trusted publishing (OIDC provenance)
     steps:
       - uses: actions/checkout@v4
 
@@ -38,20 +40,11 @@ jobs:
           fi
           echo "releasing $PKG_VERSION"
 
-      - name: Publish to npm
-        # First release may be published manually via `npm publish` — this
-        # step skips itself when NPM_TOKEN is absent or the version is
-        # already on npm (idempotent re-runs). NOTE: `secrets` context is
-        # not available inside `if:` conditionals, so the presence check
-        # lives in the shell (audit lesson learned the hard way).
+      - name: Publish to npm (OIDC trusted publishing)
+        # Idempotent: skips when the version is already on npm (manual-first
+        # releases stay green).
         shell: bash
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "NPM_TOKEN not configured — publish manually via npm CLI; skipping."
-            exit 0
-          fi
           if npm view "$(node -p "require('./package.json').name")@$(node -p "require('./package.json').version")" version >/dev/null 2>&1; then
             echo "version already published — skipping npm publish"
             exit 0
