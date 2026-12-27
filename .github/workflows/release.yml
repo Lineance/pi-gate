@@ -39,7 +39,18 @@ jobs:
           echo "releasing $PKG_VERSION"
 
       - name: Publish to npm
-        run: npm publish --access public
+        # First release may be published manually via `npm publish` — this
+        # step auto-skips when NPM_TOKEN is not configured or when the
+        # version is already on npm (idempotent re-runs).
+        if: ${{ secrets.NPM_TOKEN != '' }}
+        shell: bash
+        run: |
+          if npm view "${{ github.ref_name }}" version >/dev/null 2>&1 || \
+             npm view "$(node -p "require('./package.json').name")@$(node -p "require('./package.json').version")" version >/dev/null 2>&1; then
+            echo "version already published — skipping npm publish"
+          else
+            npm publish --access public
+          fi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 

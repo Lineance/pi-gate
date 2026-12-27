@@ -1,5 +1,5 @@
 {
-  "name": "pi-gate",
+  "name": "@lineance/pi-gate",
   "version": "1.0.0",
   "description": "Policy gate for pi coding agent: pure approval/guard layer over bash & ssh tools. Zero execution capability.",
   "keywords": [
