@@ -63,9 +63,9 @@ test("trust migration: legacy ssh-policy-trust.json is honored", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "gate-trust-"));
 	const agentDir = join(dir, ".pi", "agent");
 	mkdirSync(agentDir, { recursive: true });
-	// legacy file with a valid trust entry for /tmp itself
+	// legacy file with a valid trust entry for the OS temp dir itself
 	const crypto = await import("node:crypto");
-	const real = realpathSync("/tmp");
+	const real = realpathSync(tmpdir());
 	const projectId = crypto.createHash("sha256").update(real).digest("hex");
 	writeFileSync(join(agentDir, "ssh-policy-trust.json"), JSON.stringify({
 		version: 1,
