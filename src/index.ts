@@ -41,9 +41,7 @@ import { initAnalysisLog, logAnalysisResult } from "./policy/analysis-log.ts";
 import { buildCommandPreview, isReusableUnsafe } from "./policy/fingerprint.ts";
 import { resolveStorePaths, type StorePaths } from "./policy/store.ts";
 import { getTrustPath } from "./policy/trust.ts";
-import { projectConfigPath } from "./config.ts";
 import { isDirectSshFamilyCommand } from "./shell/analyzers/direct-ssh.ts";
-import { buildPromptRules } from "./prompt/prompt-rules.ts";
 import { executePolicyChange } from "./tools/gate-policy.ts";
 
 export interface GateExtensionOptions {

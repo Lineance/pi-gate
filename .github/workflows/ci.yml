@@ -30,6 +30,10 @@ jobs:
       - name: Install
         run: npm ci
 
+      - name: Extension load smoke (loader-level, catches duplicate/missing exports)
+        shell: bash
+        run: node --experimental-strip-types --input-type=module -e "await import('./src/index.ts'); console.log('extension loads')"
+
       - name: Test
         run: npm test
 
