@@ -66,7 +66,11 @@ test("trust migration: legacy ssh-policy-trust.json is honored", async () => {
 	// legacy file with a valid trust entry for the sandbox dir itself
 	// (store it as realpathSync() sees it — the invariant re-realpaths on read)
 	const crypto = await import("node:crypto");
-	const real = realpathSync(dir);
+	// Windows: fs.realpathSync (JS walker) keeps 8.3 short names while
+	// fs.promises.realpath (native) resolves them — the trust invariant
+	// compares against the NATIVE realpath, so store that form.
+	const { realpath } = await import("node:fs/promises");
+	const real = await realpath(dir);
 	const projectId = crypto.createHash("sha256").update(real).digest("hex");
 	writeFileSync(join(agentDir, "ssh-policy-trust.json"), JSON.stringify({
 		version: 1,
