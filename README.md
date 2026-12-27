@@ -1,7 +1,7 @@
 # pi-gate (v1.0.0)
 
 [![CI](https://github.com/Lineance/pi-gate/actions/workflows/ci.yml/badge.svg)](https://github.com/Lineance/pi-gate/actions/workflows/ci.yml)
-[![npm](https://img.shields.io/npm/v/@lineance/pi-gate)](https://www.npmjs.com/package/@lineance/pi-gate)
+[![npm](https://img.shields.io/npm/v/@laboon85/pi-gate)](https://www.npmjs.com/package/@laboon85/pi-gate)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 **Policy gate for [pi coding agent](https://github.com/earendil-works/pi). Pure policy layer — zero execution.** Sits in front of every tool call: guard chain + tiered approval. Execution belongs entirely to the pi-native base (`bash`, `ssh_read/write/edit/bash`).
@@ -93,7 +93,7 @@ Levels cap **new** grants only; existing grants still auto-allow. `forcePrompt` 
 ## Install
 
 ```bash
-pi install npm:@lineance/pi-gate     # from npm (1.0.0+)
+pi install npm:@laboon85/pi-gate     # from npm (1.0.0+)
 pi install git+https://github.com/Lineance/pi-gate   # from GitHub
 pi install /path/to/pi-gate          # local checkout
 pi -e /path/to/pi-gate/src/index.ts  # quick test

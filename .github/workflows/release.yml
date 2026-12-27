@@ -40,19 +40,23 @@ jobs:
 
       - name: Publish to npm
         # First release may be published manually via `npm publish` — this
-        # step auto-skips when NPM_TOKEN is not configured or when the
-        # version is already on npm (idempotent re-runs).
-        if: ${{ secrets.NPM_TOKEN != '' }}
+        # step skips itself when NPM_TOKEN is absent or the version is
+        # already on npm (idempotent re-runs). NOTE: `secrets` context is
+        # not available inside `if:` conditionals, so the presence check
+        # lives in the shell (audit lesson learned the hard way).
         shell: bash
-        run: |
-          if npm view "${{ github.ref_name }}" version >/dev/null 2>&1 || \
-             npm view "$(node -p "require('./package.json').name")@$(node -p "require('./package.json').version")" version >/dev/null 2>&1; then
-            echo "version already published — skipping npm publish"
-          else
-            npm publish --access public
-          fi
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "NPM_TOKEN not configured — publish manually via npm CLI; skipping."
+            exit 0
+          fi
+          if npm view "$(node -p "require('./package.json').name")@$(node -p "require('./package.json').version")" version >/dev/null 2>&1; then
+            echo "version already published — skipping npm publish"
+            exit 0
+          fi
+          npm publish --access public
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
