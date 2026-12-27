@@ -32,7 +32,8 @@ test("readPolicyMigrated: empty when neither exists", async () => {
 });
 
 test("resolveStorePaths uses gate names with legacy fallbacks", () => {
-	const paths = resolveStorePaths("/tmp");
+	const existing = mkdtempSync(join(tmpdir(), "ops-gate-roots-")); // must exist: realpathSync is called on it
+	const paths = resolveStorePaths(existing);
 	assert.ok(paths.globalPath.endsWith("gate-grants.json"));
 	assert.ok(paths.projectPath.endsWith("gate-grants.json"));
 	assert.ok(paths.legacyGlobalPaths.some((p) => p.includes("ssh-policy-global.json")));
