@@ -2,54 +2,124 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import type { ChainGuardConfig } from "../gate/chain-guard.ts";
+import { globToRegExp } from "./gate/glob.ts";
+import type { ChainGuardConfig } from "./gate/chain-guard.ts";
 
 export type ToolPolicy = "allow" | "gate" | "deny";
+export type ApprovalLevel = "once" | "session" | "project" | "auto";
 
-export interface PathGuardConfig {
+export interface AllowlistRule {
+	/** Which command tools this rule applies to (subset of commandTools). */
+	tools: string[];
+	/** Executable head (resolved through wrappers). */
+	head: string;
+	/** Allowed first non-flag positional tokens. Omit = any. */
+	subs?: string[];
+	/** Path-like args must match one of these globs. Omit = any. */
+	paths?: string[];
+	/** ssh target must match one of these globs. Omit = any. */
+	targets?: string[];
+	/** Allow `>` / `>>` redirection for this rule (default false). */
+	redirect?: boolean;
+}
+
+export interface ChainSection extends ChainGuardConfig {}
+
+export interface AllowlistSection {
 	enabled: boolean;
-	/** Command heads whose path-like arguments must be absolute. */
+	allow: AllowlistRule[];
+	allowWrapped: boolean;
+}
+
+export interface SshSection {
+	enabled: boolean;
+	/** "gate": scp/rsync pass SshGuard and flow through the rest of the chain. "block": transfers denied. */
+	transfer: "gate" | "block";
+	transferAllow: string[];
+	/** Tool names that count as the sanctioned remote path. SshGuard only blocks when one is active. */
+	sshTools: string[];
+}
+
+export interface PathSection {
+	enabled: boolean;
 	destructive: string[];
 	allowTilde: boolean;
 }
 
-export interface DangerGuardConfig {
+export interface DangerSection {
 	enabled: boolean;
-	/** Exact executable heads that are always blocked. */
 	deny: string[];
-	/** Regex-source strings blocked anywhere in the command string. */
 	denyPatterns: string[];
-	/** Executable heads that force an approval prompt on every call (grants are ignored). */
 	confirm: string[];
 }
 
+export interface SecretsSection {
+	enabled: boolean;
+	patterns: string[];
+	/** Also scan path-like args inside command segments. */
+	commandArgs: boolean;
+}
+
+export interface WriteScopeSection {
+	enabled: boolean;
+	/** Write-target globs. Enabled + empty scopes = write lockdown. */
+	scopes: string[];
+}
+
+export interface InteractiveSection {
+	enabled: boolean;
+	/** Always block these heads. */
+	heads: string[];
+	/** Block when invoked with zero args (bare REPL). */
+	replHeads: string[];
+}
+
+export interface GitSection {
+	enabled: boolean;
+	protectedBranches: string[];
+}
+
+export interface GuardsConfig {
+	chain: ChainSection;
+	allowlist: AllowlistSection;
+	ssh: SshSection;
+	path: PathSection;
+	danger: DangerSection;
+	secrets: SecretsSection;
+	writeScope: WriteScopeSection;
+	interactive: InteractiveSection;
+	git: GitSection;
+	[extra: string]: unknown;
+}
+
+export interface RetryGuardConfig {
+	enabled: boolean;
+	maxConsecutiveBlocks: number;
+	action: "abort" | "halt" | "notify";
+}
+
 export interface ApprovalConfig {
-	/** Scopes offered in the approval prompt ("once" is always available). */
-	scopes: Array<"session" | "project">;
+	levels: { default: ApprovalLevel } & Record<string, ApprovalLevel>;
 }
 
 export interface OpsGateConfig {
-	version: 1;
-	/** Master switch. false = plugin passes everything through untouched. */
+	version: 2;
 	enabled: boolean;
-	/** Three-state routing per tool name; `default` covers unlisted tools. */
 	tools: { default: ToolPolicy } & Record<string, ToolPolicy>;
-	/** Tools whose input.command is shell-parsed by the guard chain. */
 	commandTools: string[];
-	/** Tools whose input.path must be absolute (remote file tools: cwd-ambiguous). */
 	absolutePathTools: string[];
-	chainGuard: ChainGuardConfig;
-	pathGuard: PathGuardConfig;
-	dangerGuard: DangerGuardConfig;
-	sshGuard: { enabled: boolean };
+	guards: GuardsConfig;
+	retryGuard: RetryGuardConfig;
 	approval: ApprovalConfig;
-	/** System-prompt rule injection. OFF by default: the gate works without it. */
 	promptRules: { enabled: boolean; text?: string };
 	audit: { enabled: boolean };
 }
 
+const INTERACTIVE_HEADS = ["vim", "vi", "nano", "emacs", "less", "more", "top", "htop", "ftp", "telnet"];
+const REPL_HEADS = ["python", "python3", "node", "deno", "irb", "julia", "R", "ghci", "mysql", "psql", "sqlite3", "mongo", "mongosh"];
+
 export const DEFAULT_CONFIG: OpsGateConfig = {
-	version: 1,
+	version: 2,
 	enabled: true,
 	tools: {
 		default: "allow",
@@ -62,48 +132,62 @@ export const DEFAULT_CONFIG: OpsGateConfig = {
 	},
 	commandTools: ["bash", "ssh_bash"],
 	absolutePathTools: ["ssh_write", "ssh_edit"],
-	chainGuard: {
-		mode: "block",
-		allowPipes: true,
-		allowArithmetic: false,
-		allowHeredoc: false,
+	guards: {
+		chain: { enabled: true, mode: "block", allowPipes: true, allowArithmetic: false, allowHeredoc: false },
+		allowlist: { enabled: false, allow: [], allowWrapped: false },
+		ssh: {
+			enabled: true,
+			transfer: "gate",
+			transferAllow: ["scp", "rsync"],
+			sshTools: ["ssh_bash"],
+		},
+		path: {
+			enabled: true,
+			destructive: ["rm", "cp", "mv", "chmod", "chown", "chgrp", "ln", "tee", "dd", "truncate", "shred", "install", "mkfifo", "rmdir", "scp", "rsync"],
+			allowTilde: true,
+		},
+		danger: {
+			enabled: true,
+			deny: [
+				"reboot", "shutdown", "poweroff", "halt", "telinit",
+				"mkfs", "mkfs.ext2", "mkfs.ext3", "mkfs.ext4", "mkfs.xfs", "mkfs.btrfs", "mkfs.vfat",
+				"mkswap", "fdisk", "sfdisk", "parted", "blockdev", "wipefs", "swapoff",
+			],
+			denyPatterns: [
+				"dd\\s+[^|;]*of=/dev/",
+				":\\(\\)\\s*\\{.*\\};\\s*:",
+				"chmod\\s+(-R\\s+)?777\\s+/(\\s|$)",
+				">\\s*/dev/sd[a-z]",
+			],
+			confirm: [
+				"systemctl", "service", "iptables", "nft", "ufw", "firewall-cmd",
+				"kill", "pkill", "killall",
+				"useradd", "userdel", "usermod", "groupadd", "groupdel", "passwd", "visudo",
+				"mount", "umount", "swapon",
+				"crontab", "at",
+				"apt", "apt-get", "dnf", "yum", "zypper", "pacman", "dpkg", "rpm",
+				"docker", "kubectl", "virsh",
+			],
+		},
+		secrets: {
+			enabled: true,
+			patterns: [".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "*.p12", ".ssh/**", "credentials*"],
+			commandArgs: true,
+		},
+		writeScope: { enabled: false, scopes: [] },
+		interactive: { enabled: true, heads: INTERACTIVE_HEADS, replHeads: REPL_HEADS },
+		git: { enabled: true, protectedBranches: ["main", "master", "release/*"] },
 	},
-	pathGuard: {
-		enabled: true,
-		destructive: ["rm", "cp", "mv", "chmod", "chown", "chgrp", "ln", "tee", "dd", "truncate", "shred", "install", "mkfifo", "rmdir"],
-		allowTilde: true,
-	},
-	dangerGuard: {
-		enabled: true,
-		deny: [
-			"reboot", "shutdown", "poweroff", "halt", "telinit",
-			"mkfs", "mkfs.ext2", "mkfs.ext3", "mkfs.ext4", "mkfs.xfs", "mkfs.btrfs", "mkfs.vfat",
-			"mkswap", "fdisk", "sfdisk", "parted", "blockdev", "wipefs", "swapoff",
-		],
-		denyPatterns: [
-			"dd\\s+[^|;]*of=/dev/",
-			":\\(\\)\\s*\\{.*\\};\\s*:",
-			"chmod\\s+(-R\\s+)?777\\s+/(\\s|$)",
-			">\\s*/dev/sd[a-z]",
-		],
-		confirm: [
-			"systemctl", "service", "iptables", "nft", "ufw", "firewall-cmd",
-			"kill", "pkill", "killall",
-			"useradd", "userdel", "usermod", "groupadd", "groupdel", "passwd", "visudo",
-			"mount", "umount", "swapon",
-			"crontab", "at",
-			"apt", "apt-get", "dnf", "yum", "zypper", "pacman", "dpkg", "rpm",
-			"docker", "kubectl", "virsh",
-		],
-	},
-	sshGuard: { enabled: true },
-	approval: { scopes: ["session", "project"] },
+	retryGuard: { enabled: true, maxConsecutiveBlocks: 3, action: "abort" },
+	approval: { levels: { default: "session" } },
 	promptRules: { enabled: false },
 	audit: { enabled: true },
 };
 
 const VALID_POLICIES = new Set<ToolPolicy>(["allow", "gate", "deny"]);
-const VALID_MODES = new Set(["block", "downgrade", "off"]);
+const VALID_CHAIN_MODES = new Set(["block", "downgrade", "off"]);
+const VALID_LEVELS = new Set<ApprovalLevel>(["once", "session", "project", "auto"]);
+const VALID_RETRY_ACTIONS = new Set(["abort", "halt", "notify"]);
 
 export function globalConfigPath(): string {
 	return join(homedir(), ".pi", "agent", "ops-gate.json");
@@ -113,12 +197,12 @@ export function projectConfigPath(projectRoot: string): string {
 	return join(projectRoot, ".pi", "ops-gate.json");
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Deep merge: objects merge recursively; arrays and scalars replace. */
-function deepMerge<T>(base: T, override: unknown): T {
+export function deepMerge<T>(base: T, override: unknown): T {
 	if (!isPlainObject(override)) return base;
 	const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
 	for (const [key, value] of Object.entries(override)) {
@@ -132,33 +216,73 @@ function deepMerge<T>(base: T, override: unknown): T {
 	return out as T;
 }
 
-function validateConfig(config: OpsGateConfig): void {
-	if (config.version !== 1) throw new Error(`ops-gate config: unsupported version ${config.version}`);
+function checkGlobs(where: string, globs: unknown): void {
+	if (!Array.isArray(globs)) throw new Error(`ops-gate config: ${where} must be an array`);
+	for (const g of globs) {
+		if (typeof g !== "string") throw new Error(`ops-gate config: ${where} entries must be strings`);
+		globToRegExp(g); // throws on pathological input
+	}
+}
+
+export function validateConfig(config: OpsGateConfig): void {
+	if (config.version !== 2) throw new Error(`ops-gate config: unsupported version ${config.version}`);
+	if (typeof config.enabled !== "boolean") throw new Error("ops-gate config: enabled must be boolean");
 	for (const [tool, policy] of Object.entries(config.tools)) {
 		if (!VALID_POLICIES.has(policy as ToolPolicy)) {
 			throw new Error(`ops-gate config: tools."${tool}" must be allow|gate|deny, got: ${policy}`);
 		}
 	}
-	if (!VALID_MODES.has(config.chainGuard.mode)) {
-		throw new Error(`ops-gate config: chainGuard.mode must be block|downgrade|off, got: ${config.chainGuard.mode}`);
-	}
-	if (typeof config.chainGuard.allowPipes !== "boolean") {
-		throw new Error("ops-gate config: chainGuard.allowPipes must be boolean");
-	}
 	if (!Array.isArray(config.commandTools)) throw new Error("ops-gate config: commandTools must be an array");
 	if (!Array.isArray(config.absolutePathTools)) throw new Error("ops-gate config: absolutePathTools must be an array");
-	if (!Array.isArray(config.pathGuard.destructive)) throw new Error("ops-gate config: pathGuard.destructive must be an array");
-	for (const pattern of config.dangerGuard.denyPatterns) {
+
+	const chain = config.guards.chain;
+	if (!VALID_CHAIN_MODES.has(chain.mode)) {
+		throw new Error(`ops-gate config: guards.chain.mode must be block|downgrade|off, got: ${chain.mode}`);
+	}
+
+	const al = config.guards.allowlist;
+	if (!Array.isArray(al.allow)) throw new Error("ops-gate config: guards.allowlist.allow must be an array");
+	for (const rule of al.allow) {
+		if (!Array.isArray(rule.tools) || rule.tools.length === 0) {
+			throw new Error("ops-gate config: allowlist rule.tools must be a non-empty array");
+		}
+		for (const t of rule.tools) {
+			if (!config.commandTools.includes(t)) {
+				throw new Error(`ops-gate config: allowlist rule tool "${t}" is not in commandTools`);
+			}
+		}
+		if (typeof rule.head !== "string" || rule.head.length === 0) {
+			throw new Error("ops-gate config: allowlist rule.head must be a non-empty string");
+		}
+		checkGlobs("allowlist rule.paths", rule.paths ?? []);
+		checkGlobs("allowlist rule.targets", rule.targets ?? []);
+	}
+
+	checkGlobs("guards.secrets.patterns", config.guards.secrets.patterns);
+	checkGlobs("guards.writeScope.scopes", config.guards.writeScope.scopes);
+
+	const danger = config.guards.danger;
+	for (const pattern of danger.denyPatterns) {
 		try {
 			new RegExp(pattern);
 		} catch (e) {
-			throw new Error(`ops-gate config: dangerGuard.denyPatterns has invalid regex ${pattern}: ${e instanceof Error ? e.message : e}`);
+			throw new Error(`ops-gate config: guards.danger.denyPatterns has invalid regex ${pattern}: ${e instanceof Error ? e.message : e}`);
 		}
 	}
-	for (const scope of config.approval.scopes) {
-		if (scope !== "session" && scope !== "project") {
-			throw new Error(`ops-gate config: approval.scopes entries must be session|project, got: ${scope}`);
+
+	const levels = config.approval.levels;
+	for (const [tool, level] of Object.entries(levels)) {
+		if (!VALID_LEVELS.has(level as ApprovalLevel)) {
+			throw new Error(`ops-gate config: approval.levels."${tool}" must be once|session|project|auto, got: ${level}`);
 		}
+	}
+
+	const retry = config.retryGuard;
+	if (!VALID_RETRY_ACTIONS.has(retry.action)) {
+		throw new Error(`ops-gate config: retryGuard.action must be abort|halt|notify, got: ${retry.action}`);
+	}
+	if (!Number.isInteger(retry.maxConsecutiveBlocks) || retry.maxConsecutiveBlocks < 1) {
+		throw new Error("ops-gate config: retryGuard.maxConsecutiveBlocks must be an integer >= 1");
 	}
 }
 
@@ -178,19 +302,24 @@ export interface LoadedConfig {
 }
 
 /**
- * Load and merge global + project config. Project overrides global.
- * Validation failure throws — callers treat that as fail-closed (see session_start).
+ * Merge defaults + global raw + project raw and validate — without touching disk.
+ * Exported so ops_gate_policy can validate a proposed patch before showing it.
  */
+export function simulateConfig(globalRaw: unknown, projectRaw: unknown): OpsGateConfig {
+	let config = deepMerge(DEFAULT_CONFIG, globalRaw);
+	if (projectRaw !== null && projectRaw !== undefined) config = deepMerge(config, projectRaw);
+	validateConfig(config);
+	return config;
+}
+
+/** Load and merge global + project config. Throws on validation failure (fail-closed at startup). */
 export async function loadOpsGateConfig(projectRoot: string | null): Promise<LoadedConfig> {
 	const gPath = globalConfigPath();
 	const pPath = projectRoot ? projectConfigPath(projectRoot) : null;
-
 	const globalRaw = await readConfigFile(gPath);
 	const projectRaw = pPath ? await readConfigFile(pPath) : null;
-
-	let config = deepMerge(DEFAULT_CONFIG, globalRaw);
-	if (projectRaw !== null) config = deepMerge(config, projectRaw);
-	validateConfig(config);
-
+	const config = simulateConfig(globalRaw, projectRaw);
 	return { config, sources: { global: gPath, project: pPath && existsSync(pPath) ? pPath : null } };
 }
+
+export { readConfigFile };

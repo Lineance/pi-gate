@@ -1,19 +1,16 @@
 import type { OpsGateConfig } from "../config.ts";
 
-export const BUILTIN_OPS_RULES = `[ops-gate 运维守则]
-1. bash / ssh_bash 每次只提交一条命令;禁止 ; && || & 和 $() 命令替换、子 shell、控制流、heredoc。
-   需要多步操作时,拆成多次工具调用,逐条执行。
-2. 管道 | 允许,但管道各段仍会逐段检查。
-3. 破坏性命令(rm/cp/mv/chmod/chown/ln/tee/dd…)的路径实参一律用绝对路径;
-   禁止 ./ ../ 相对路径、$VAR 变量路径和未引用的 glob。
-4. 远程主机操作用 ssh_* 工具并显式指明 host;ssh_write/ssh_edit 的 path 必须是绝对路径。
-5. 本地 bash 内禁止直接调用 ssh/scp/sftp —— 远程操作一律走 ssh_* 工具。
-6. 命令被拒绝时,不要变体重试绕过;先向用户说明意图。
-7. 危险操作(systemctl/iptables/kill/apt/docker/kubectl 等)每次都会弹出确认。`;
+export const BUILTIN_OPS_RULES = `[ops-gate policy]
+1. Run one command per tool call. No chaining, substitution, subshells, control flow, or heredocs.
+2. Pipes are allowed, but every pipeline segment is still inspected.
+3. Use absolute paths for destructive commands. Never ./ ../ $VAR or bare globs.
+4. Remote work goes through the ssh_* tools with an explicit host.
+5. Never call ssh or scp inside local bash for remote execution.
+6. If a command is rejected, do not retry variants. Stop and report to the user.`;
 
 export function buildOpsRules(config: OpsGateConfig): string | null {
 	if (!config.promptRules.enabled) return null;
 	const custom = config.promptRules.text?.trim();
-	if (custom) return `[ops-gate 运维守则]\n${custom}`;
+	if (custom) return `[ops-gate policy]\n${custom}`;
 	return BUILTIN_OPS_RULES;
 }

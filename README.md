@@ -1,148 +1,123 @@
-# pi-ops-gate
+# pi-ops-gate (v2)
 
-**运维模式策略闸门 for [pi coding agent](https://github.com/earendil-works/pi)。纯策略层 —— 零执行能力**,挂在每一次 tool call 前做守卫检查与人工审批。执行完全交给 pi 原生底座(`bash`、`ssh_read/write/edit/bash`)。
+**Ops-mode policy gate for [pi coding agent](https://github.com/earendil-works/pi). Pure policy layer — zero execution.** Sits in front of every tool call: guard chain + tiered approval. Execution belongs entirely to the pi-native base (`bash`, `ssh_read/write/edit/bash`).
 
 ```
-LLM ═▶ tool_call ──▶ ┌─────────────────────────────┐
-                     │ pi-ops-gate (纯策略层)       │        ┌─ 执行底座(pi 原生,不改)
-                     │ ① 路由 allow/gate/deny      │ 放行   │ bash · ssh_* tools
-                     │ ② ChainGuard 单命令检查      ├──────▶▶│
-                     │ ③ SshGuard 封 ssh 家族       │ 拦截   ▼
-                     │ ④ PathGuard 强制绝对路径     │      block + 原因
-                     │ ⑤ DangerGuard 黑/灰名单     │
-                     │ ⑥ ApprovalGate 人工审批     │
-                     │ ⑦ Audit 审计日志            │
-                     └─────────────────────────────┘
+LLM ═▶ tool_call ──▶ ┌────────────────────────────────────────┐
+                     │ pi-ops-gate (pure policy layer)        │        ┌─ execution base (pi-native)
+                     │ route: allow / gate / deny per tool    │ pass   │ bash · ssh_* tools
+                     │ RetryGuard: 3 consecutive blocks→abort ├───done▶│
+                     │ GuardRegistry (linear, in order):      │        ▼
+                     │  chain → allowlist → ssh → path →      │      block + reason
+                     │  danger → secrets → writeScope →       │
+                     │  interactive → git                     │
+                     │ ApprovalGate: once/session/project/auto│
+                     │ Audit log                              │
+                     └────────────────────────────────────────┘
 ```
 
-## 守卫链(顺序即语义)
+## Invariants
 
-| # | 守卫 | 作用 | 失败行为 |
-|---|---|---|---|
-| ① | 路由 | 每个工具三态:`allow` 直放 / `gate` 审批 / `deny` 禁跑,全部来自 JSON 配置 | deny → block |
-| ② | ChainGuard | bash-parser AST 判定"恰好一条简单命令":拦 `; && \|\| &`、`$()`、子 shell、控制流、heredoc、函数;**引号内分隔符不误判**;解析失败 fail-closed | mode=block 拒 / downgrade 降级仅 Allow Once |
-| ③ | SshGuard | 本地 bash 内出现 ssh/scp/sftp/sshpass/mosh(含 `\ssh`、`sudo -- ssh`)→ block,逼走 ssh_* 工具 | block |
-| ④ | PathGuard | 破坏性命令(rm/cp/mv/chmod/chown/ln/tee/dd…)路径实参必须绝对路径;拦 `$VAR`、未引用 glob、`./ ../`;`~/` 放行;ssh_write/ssh_edit 的 path 同样强制绝对 | block |
-| ⑤ | DangerGuard | deny 黑名单(reboot/mkfs/dd of=/dev/…)直接拦;嵌套 shell(`bash -c`、`eval`、`sh`)拦 —— 防止把链式命令走私进字符串参数;confirm 灰名单(systemctl/iptables/kill/apt/docker/kubectl…)**每次强制弹窗,已授权模式也不放行** | block / 强制审批 |
-| ⑥ | ApprovalGate | 指纹 ∈ session ∪ global ∪ project(需 trust)?命中自动放行;未命中弹窗 Allow Once / Session / Project / Deny;无 UI 一律拒绝 | block |
-| ⑦ | Audit | 每步结果追加 `~/.pi/agent/ops-gate-audit.log`(O_NOFOLLOW + 0600) | 静默 |
+1. **Linear chain**: guards run unconditionally in fixed code order. `block` is the only early exit — no guard can exempt a command from later guards or from approval. `allow` routing skips the prompt, never the guards.
+2. **Fail-closed everywhere**: invalid config → startup meltdown; guard crash → block; parse failure → block; no UI → deny; policy file tampered → deny.
+3. **Closed registration**: guards are registered by this repo's code only — third-party extensions cannot bolt locks onto the gate.
+4. **Reasons teach**: every block is structured English (`Blocked / Violation / Scope / Hint`, ≤15 words per sentence) and always routes the agent to the user instead of retrying variants.
 
-**守卫永远在审批之前** —— 被守卫拦掉的写法不可能被固化为"可复用授权模式"。
+## Guards
 
-## 安装
+| Guard | What it enforces | Verdict |
+|---|---|---|
+| `chain` | Exactly one simple command per call: no `; && \|\| &`, `$()`, subshells, control flow, heredocs. Quoted separators immune; parse failure = block. mode: `block` / `downgrade` (Allow-Once-only) / `off` | block / downgrade |
+| `allowlist` | **Strict scope layer (off by default).** Structured rules: `{tools, head, subs, paths, targets, redirect, allowWrapped}`. Miss = hard block with the complete scope declaration. Grants cannot extend the scope; hits still flow through every later guard + approval | block on miss |
+| `ssh` | Execution channel (`ssh`/`mosh`/`sshpass`) hard-blocked **only while a sanctioned ssh tool is registered** (`pi.getActiveTools()`); stands down otherwise (audited). Transfer channel (`scp`/`rsync`) passes and flows through the rest of the chain. `sftp` blocked (interactive) | block / pass |
+| `path` | Destructive commands (`rm cp mv chmod … scp rsync`) require absolute (or `~/`) operands; blocks `$VAR`, bare globs, relative paths. `user@host:` prefixes stripped before checking. Remote write tools require absolute paths | block |
+| `danger` | deny list + deny regex patterns hard-block; nested shells (`bash -c`, `eval`, …) block (anti-smuggling); confirm list forces a prompt on every call, ignoring grants | block / forcePrompt |
+| `secrets` | Credential paths (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `.ssh/**`, …) across tool `path` params AND command args. **Hard boundary — not escalation-eligible** | block, no prompt |
+| `writeScope` | Write-radius whitelist (off by default): destructive operands + `>`/`>>` targets + remote write paths must match scope globs. Enabled + empty scopes = write lockdown | block |
+| `interactive` | REPL/UI programs (`vim`, `top`, bare `python`/`mysql`…) hang non-interactive bash — block with non-interactive hints | block |
+| `git` | Protected branches vs `push --force`/`--delete`, `branch -D`, history rewrite. Command-string based (a policy layer cannot run `git status` — documented limitation). Unknown-target destructive ops → forcePrompt | block / forcePrompt |
+| `retry` (wrapper) | 3 consecutive blocks (denials count) → halt + `ctx.abort()`; every further call this turn is blocked. Resets on a new user message | halt |
+
+## Approval levels (per tool)
+
+| Level | Prompt options | Meaning |
+|---|---|---|
+| `once` | Once / Deny | ceiling = this call |
+| `session` (default) | Once / Session / Deny | ceiling = this session |
+| `project` | Once / Session / Project / Deny | ceiling = persistent (trust-gated) |
+| `auto` | never prompts | config is the approval; meaningful only with allowlist on, otherwise falls back to `session` |
+
+Levels cap **new** grants only; existing grants still auto-allow. `forcePrompt` (danger confirm) bypasses all grants. `reusableUnsafe` commands (chained-downgraded, uncertain, relative paths) are always capped to Once/Deny.
+
+## Install
 
 ```bash
-# 作为 pi 包(全局)
-pi install /path/to/pi-ops-gate
-# 或仅本项目
-pi install /path/to/pi-ops-gate -l --approve
-# 或临时加载调试
-pi -e /path/to/pi-ops-gate/src/index.ts
+pi install /path/to/pi-ops-gate          # global
+pi install /path/to/pi-ops-gate -l --approve   # project-local
+pi -e /path/to/pi-ops-gate/src/index.ts        # quick test
 ```
 
-依赖仅 `bash-parser`(纯 JS bash 语法解析器,无外部二进制)。目标平台 Linux。
+Dependency: `bash-parser` (pure JS). Target platform: Linux.
 
-## 配置(全部可配,无硬编码)
+## Config v2
 
-`~/.pi/agent/ops-gate.json`(全局)+ `<项目根>/.pi/ops-gate.json`(项目覆盖,deep merge)。校验失败 → 启动自检失败 → **fail-closed 熔断**(所有 gate 类工具全拒)。
+`~/.pi/agent/ops-gate.json` (global) ⊕ `<git-root>/.pi/ops-gate.json` (project, deep-merged). Validation failure → startup meltdown.
 
 ```jsonc
 {
-  "version": 1,
-  "enabled": true,             // 总开关,运行时 /ops-gate on|off 可切
-  "tools": {
-    "default": "allow",          // 未列出工具的兜底策略
-    "bash": "gate",
-    "ssh_bash": "gate",
-    "ssh_write": "gate",
-    "ssh_edit": "gate",
-    "write": "gate",
-    "edit": "gate"
-    // 任意工具可加: "web_fetch": "deny", "grep": "allow", ...
+  "version": 2,
+  "enabled": true,                        // master switch; /ops-gate on|off toggles at runtime
+  "tools": { "default": "allow", "bash": "gate", "ssh_bash": "gate", "ssh_write": "gate",
+             "ssh_edit": "gate", "write": "gate", "edit": "gate" },
+  "commandTools": ["bash", "ssh_bash"],
+  "absolutePathTools": ["ssh_write", "ssh_edit"],
+  "guards": {
+    "chain":     { "enabled": true, "mode": "block", "allowPipes": true, "allowArithmetic": false, "allowHeredoc": false },
+    "allowlist": { "enabled": false, "allowWrapped": false,
+                   "allow": [ { "tools": ["ssh_bash"], "head": "kubectl", "subs": ["logs", "get", "top"],
+                                "paths": ["/var/log/*"], "targets": ["deploy@prod-*"], "redirect": false } ] },
+    "ssh":       { "enabled": true, "transfer": "gate", "transferAllow": ["scp", "rsync"], "sshTools": ["ssh_bash"] },
+    "path":      { "enabled": true, "destructive": ["rm","cp","mv","chmod","chown","ln","tee","dd","truncate","shred","install","mkfifo","rmdir","scp","rsync"], "allowTilde": true },
+    "danger":    { "enabled": true, "deny": ["reboot","shutdown","mkfs","fdisk","parted","wipefs","..."],
+                   "denyPatterns": ["dd\\s+[^|;]*of=/dev/", "..."],
+                   "confirm": ["systemctl","iptables","kill","apt","docker","kubectl","..."] },
+    "secrets":   { "enabled": true, "patterns": [".env*","*.pem","*.key","id_rsa*",".ssh/**","*.p12","credentials*"], "commandArgs": true },
+    "writeScope":{ "enabled": false, "scopes": ["/etc/nginx/**", "/srv/app/**"] },
+    "interactive":{ "enabled": true, "heads": ["vim","vi","nano","less","top","htop","ftp","telnet","emacs","more"],
+                   "replHeads": ["python","python3","node","deno","irb","julia","R","ghci","mysql","psql","sqlite3","mongo","mongosh"] },
+    "git":       { "enabled": true, "protectedBranches": ["main", "master", "release/*"] }
   },
-  "commandTools": ["bash", "ssh_bash"],      // input.command 走 shell 解析的工具
-  "absolutePathTools": ["ssh_write", "ssh_edit"], // input.path 强制绝对路径的工具
-  "chainGuard": {
-    "mode": "block",            // block | downgrade | off
-    "allowPipes": true,         // 管道放行(各段仍过 ④⑤)
-    "allowArithmetic": false,   // $(( ))
-    "allowHeredoc": false       // << EOF
-  },
-  "pathGuard": {
-    "enabled": true,
-    "destructive": ["rm","cp","mv","chmod","chown","chgrp","ln","tee","dd","truncate","shred","install","mkfifo","rmdir"],
-    "allowTilde": true
-  },
-  "dangerGuard": {
-    "enabled": true,
-    "deny": ["reboot","shutdown","mkfs","mkfs.ext4","fdisk","parted","wipefs","..."],
-    "denyPatterns": ["dd\\s+[^|;]*of=/dev/", "chmod\\s+(-R\\s+)?777\\s+/(\\s|$)", ...],
-    "confirm": ["systemctl","iptables","kill","apt","docker","kubectl", ...]  // 每次强制弹窗
-  },
-  "sshGuard": { "enabled": true },
-  "approval": { "scopes": ["session", "project"] },
-  "promptRules": { "enabled": false, "text": null },  // 默认不进提示词;true=内置守则;字符串=自定义
-  "audit": { "enabled": true }
+  "retryGuard": { "enabled": true, "maxConsecutiveBlocks": 3, "action": "abort" },
+  "approval":   { "levels": { "default": "session", "bash": "once", "ssh_bash": "project" } },
+  "promptRules":{ "enabled": false, "text": null },   // OFF by default: never touches the system prompt
+  "audit":      { "enabled": true }
 }
 ```
 
-## 开关:自由切换
+Unknown `guards.*` sections are surfaced in the status panel (forward-compatible, non-fatal). The agent can propose config changes via the `ops_gate_policy` tool: validate → merged preview → explicit user confirm → write + hot reload + audit. Manual config edits are picked up lazily via mtime on the next tool call.
+
+## Commands
 
 ```
-/ops-gate off     ⇒ 关:零干扰直通(无守卫/无弹窗/无审计),插件等于不存在
-/ops-gate on      ⇒ 开:守卫链 + 审批恢复
-/ops-gate         状态面板(首行显示 Switch: ON/OFF,菜单可直接切)
-/ops-gate reload  重读配置(开关重置为配置值)
+/ops-gate                 status: switch / health / retry / routing+levels / guards / grants
+/ops-gate on | off        runtime master switch
+/ops-gate reload          hot reload
+/ops-gate revoke <prefix> revoke a session grant by fingerprint prefix
+/ops-gate clear-session   clear all session grants
 ```
 
-配置里也可预设:`"enabled": false`。运行时切换只影响当前会话,重启后回到配置值;切换动作会记入审计日志。
+## Renames & migration (v0.1 → v2)
 
-## 提示词注入(软约束,默认关)
+`ssh-policy-global.json` → `ops-gate-grants.json`; `.pi/ssh-bash-permissions.json` → `.pi/ops-gate-grants.json`; `ssh-policy-trust.json` → `ops-gate-trust.json`. Old files are read automatically when the new ones are missing and are never deleted.
 
-`promptRules.enabled` 默认 **false —— 不碰系统提示词**,闸门本身不依赖提示词。需要软约束减少弹窗时,在配置里开:
-
-```jsonc
-{ "promptRules": { "enabled": true } }              // 内置守则(单条命令/绝对路径/远程走ssh_*)
-{ "promptRules": { "enabled": true, "text": "..." } } // 自定义守则整段替换
-```
-
-注入走 `before_agent_start` 追加;开关 OFF 或 promptRules 关闭时 handler 直接返回,提示词零改动。**软硬两层,守卫说了算** —— 守则只是让模型第一遍就写合规命令。
-
-## 命令
-
-```
-/ops-gate                状态面板:开关/路由表/守卫开关/会话授权数
-/ops-gate on | off       运行时总开关(见上)
-/ops-gate reload         热重载配置
-/ops-gate revoke <前缀>   按指纹前缀撤销会话授权
-/ops-gate clear-session  清空全部会话授权
-```
-
-## Fail-closed 矩阵
-
-| 场景 | 行为 |
-|---|---|
-| `/ops-gate off` 或 `"enabled": false` | 零干扰直通,无任何守卫/弹窗/审计 |
-| 配置 JSON 非法 / 校验失败 | 启动熔断:gate 类全拒,allow 只读类放行 |
-| bash 解析失败 / 未知 AST 节点 | ChainGuard block |
-| 无 UI(非交互会话) | 未授权一律 block;confirm 名单 block |
-| 会话 switch / fork | 会话授权全部清空 |
-| 策略文件软链 / 属主不符 / 过大 | 视为损坏 → block |
-| 含 `$VAR`/glob 等非字面量实参 | 段扫描降级(reusableUnsafe),只许 Allow Once |
-
-## 测试
+## Tests
 
 ```bash
 npm test    # node --experimental-strip-types --test tests/*.test.ts
 ```
 
-覆盖:ChainGuard 18 例(引号/转义/后台/heredoc/here-string/管道策略)、PathGuard(相对/变量/glob/`--`/tilde)、DangerGuard(黑名单/走私/管道段/confirm)、路由三态与容错、配置合并与校验、SshGuard(包装命令/fail-closed)。
+100 tests: chain AST matrix (quotes/escapes/background/heredoc/here-strings/pipes), allowlist rule semantics, ssh two-channel + registration-state detection, path (incl. `host:` stripping), danger/smuggling, secrets, writeScope, interactive, git, RetryGuard state machine, GuardRegistry (linear/crash/flags), config v2 merge + validation, store/trust rename migration, reason formatting, approval levels.
 
-## 与 pi-permissions 的关系
+## Lineage
 
-fork 自 `bu5hm4nn/pi-permissions` 的核心(parser/analyzers/policy 未经改动的部分直接复用),按纯闸门定位魔改:
-
-- 🗑️ 删 `registerTool("ssh_bash")`、`ssh/execute.ts`、`ssh/validate.ts` —— 零执行
-- 🔧 `guard.ts` 拆为 gate/ 五模块,新增 chain-guard(AST 单命令判定)与 path-guard(强制绝对路径)
-- ★ 新 config.ts(JSON 三态路由)、ops-rules.ts(before_agent_start 注入)、通用化审批 UI(任意工具可弹)
-- ✅ 保留 store/trust/fingerprint/audit 的 fail-closed 语义与测试过的策略存储
+Core parser/analyzer/policy layers reused from `bu5hm4nn/pi-permissions`. v2 adds: GuardRegistry with closed registration, structured English reasons, allowlist scope layer, secrets/writeScope/interactive/git guards, RetryGuard, tiered approvals, `ops_gate_policy` tool, storage renames, and the removed execution layer (this fork never spawns processes).

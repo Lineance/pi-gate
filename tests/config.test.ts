@@ -1,6 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadOpsGateConfig, DEFAULT_CONFIG, globalConfigPath, projectConfigPath } from "../src/config.ts";
+import {
+	DEFAULT_CONFIG,
+	loadOpsGateConfig,
+	simulateConfig,
+	globalConfigPath,
+	projectConfigPath,
+} from "../src/config.ts";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,13 +33,18 @@ function makeSandbox(): string {
 	return dir;
 }
 
-test("no config files => defaults pass validation", async () => {
+test("defaults: v2 shape, enabled on, promptRules off, allowlist off", async () => {
 	const dir = makeSandbox();
 	await withEnv(dir, async () => {
 		const loaded = await loadOpsGateConfig(join(dir, "proj"));
-		assert.equal(loaded.config.version, 1);
-		assert.equal(loaded.config.tools.default, "allow");
-		assert.equal(loaded.config.chainGuard.mode, "block");
+		assert.equal(loaded.config.version, 2);
+		assert.equal(loaded.config.enabled, true);
+		assert.equal(loaded.config.promptRules.enabled, false);
+		assert.equal(loaded.config.guards.allowlist.enabled, false);
+		assert.equal(loaded.config.guards.chain.mode, "block");
+		assert.equal(loaded.config.retryGuard.maxConsecutiveBlocks, 3);
+		assert.equal(loaded.config.retryGuard.action, "abort");
+		assert.equal(loaded.config.approval.levels.default, "session");
 		assert.equal(loaded.sources.project, null);
 	})();
 });
@@ -42,47 +53,26 @@ test("project config overrides global, deep merged", async () => {
 	const dir = makeSandbox();
 	writeFileSync(join(dir, ".pi", "agent", "ops-gate.json"), JSON.stringify({
 		tools: { bash: "gate", web_fetch: "deny" },
-		chainGuard: { allowPipes: false },
-		dangerGuard: { confirm: ["systemctl"] },
+		guards: { chain: { allowPipes: false }, danger: { confirm: ["systemctl"] } },
 	}));
 	writeFileSync(join(dir, "proj", ".pi", "ops-gate.json"), JSON.stringify({
 		tools: { bash: "allow", extra_tool: "deny" },
-		chainGuard: { mode: "downgrade" },
+		guards: { chain: { mode: "downgrade" } },
+		approval: { levels: { default: "once" } },
 	}));
 	await withEnv(dir, async () => {
 		const loaded = await loadOpsGateConfig(join(dir, "proj"));
 		const c = loaded.config;
-		assert.equal(c.tools.bash, "allow");            // project override
-		assert.equal(c.tools.web_fetch, "deny");         // global kept
-		assert.equal(c.tools.extra_tool, "deny");        // project addition
-		assert.equal(c.chainGuard.mode, "downgrade");    // project override
-		assert.equal(c.chainGuard.allowPipes, false);    // global kept (deep merge)
-		assert.deepEqual(c.dangerGuard.confirm, ["systemctl"]); // array replace
-		assert.equal(loaded.sources.project, projectConfigPath(join(dir, "proj")));
+		assert.equal(c.tools.bash, "allow");
+		assert.equal(c.tools.web_fetch, "deny");
+		assert.equal(c.guards.chain.mode, "downgrade");
+		assert.equal(c.guards.chain.allowPipes, false);
+		assert.deepEqual(c.danger_alias_test === undefined ? c.guards.danger.confirm : [], ["systemctl"]);
+		assert.equal(c.approval.levels.default, "once");
 	})();
 });
 
-test("defaults: enabled master switch on, promptRules off", async () => {
-	const dir = makeSandbox();
-	await withEnv(dir, async () => {
-		const loaded = await loadOpsGateConfig(join(dir, "proj"));
-		assert.equal(loaded.config.enabled, true);
-		assert.equal(loaded.config.promptRules.enabled, false);
-	})();
-});
-
-test("enabled:false in config loads fine (runtime pass-through)", async () => {
-	const dir = makeSandbox();
-	writeFileSync(join(dir, ".pi", "agent", "ops-gate.json"), JSON.stringify({ enabled: false }));
-	await withEnv(dir, async () => {
-		const loaded = await loadOpsGateConfig(join(dir, "proj"));
-		assert.equal(loaded.config.enabled, false);
-		// everything else still validates
-		assert.equal(loaded.config.tools.default, "allow");
-	})();
-});
-
-test("invalid policy value throws (fail-closed at startup)", async () => {
+test("invalid policy value throws", async () => {
 	const dir = makeSandbox();
 	writeFileSync(join(dir, ".pi", "agent", "ops-gate.json"), JSON.stringify({ tools: { bash: "sometimes" } }));
 	await withEnv(dir, async () => {
@@ -98,16 +88,36 @@ test("invalid JSON throws", async () => {
 	})();
 });
 
-test("invalid deny pattern regex throws", async () => {
+test("allowlist rule tool outside commandTools throws", () => {
+	assert.throws(
+		() => simulateConfig(null, { guards: { allowlist: { allow: [{ tools: ["kubectl"], head: "x" }] } } }),
+		/not in commandTools/,
+	);
+});
+
+test("invalid approval level throws", () => {
+	assert.throws(() => simulateConfig(null, { approval: { levels: { default: "yolo" } } }), /once\|session\|project\|auto/);
+});
+
+test("invalid retry action throws", () => {
+	assert.throws(() => simulateConfig(null, { retryGuard: { action: "explode" } }), /abort\|halt\|notify/);
+});
+
+test("invalid danger regex throws", () => {
+	assert.throws(() => simulateConfig(null, { guards: { danger: { denyPatterns: ["([unclosed"] } } }), /invalid regex/);
+});
+
+test("enabled:false loads fine (runtime pass-through)", async () => {
 	const dir = makeSandbox();
-	writeFileSync(join(dir, ".pi", "agent", "ops-gate.json"), JSON.stringify({ dangerGuard: { denyPatterns: ["([unclosed"] } }));
+	writeFileSync(join(dir, ".pi", "agent", "ops-gate.json"), JSON.stringify({ enabled: false }));
 	await withEnv(dir, async () => {
-		await assert.rejects(() => loadOpsGateConfig(join(dir, "proj")), /invalid regex/);
+		const loaded = await loadOpsGateConfig(join(dir, "proj"));
+		assert.equal(loaded.config.enabled, false);
+		assert.equal(loaded.config.tools.default, "allow");
 	})();
 });
 
-test("default config itself is valid", () => {
-	// loadOpsGateConfig with no files validates DEFAULT_CONFIG via merge path.
-	assert.ok(DEFAULT_CONFIG.tools);
-	assert.equal(globalConfigPath().includes("ops-gate.json"), true);
+test("paths exported", () => {
+	assert.ok(globalConfigPath().includes("ops-gate.json"));
+	assert.ok(projectConfigPath("/x").includes(".pi"));
 });

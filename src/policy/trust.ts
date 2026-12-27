@@ -8,18 +8,26 @@ import { emptyTrustFile } from "./schema.ts";
 const MAX_TRUST_BYTES = 512 * 1024;
 
 export function getTrustPath(): string {
-	return join(process.env.HOME || "", ".pi", "agent", "ssh-policy-trust.json");
+	return join(process.env.HOME || process.env.USERPROFILE || "", ".pi", "agent", "ops-gate-trust.json");
+}
+
+function getLegacyTrustPath(): string {
+	return join(process.env.HOME || process.env.USERPROFILE || "", ".pi", "agent", "ssh-policy-trust.json");
 }
 
 async function assertSecure(path: string) {
 	const lst = await lstat(path);
 	if (lst.isSymbolicLink()) throw new Error(`Symlink trust path not allowed: ${path}`);
-	const s = await stat(path);
-	if ((s.mode & 0o022) !== 0) throw new Error(`Insecure trust file permissions: ${path}`);
-	if (typeof process.getuid === "function" && s.uid !== process.getuid()) {
-		throw new Error(`Trust file owner mismatch: ${path}`);
+	// POSIX permission/owner hardening applies to Linux (ops target platform).
+	if (process.platform !== "win32") {
+		const s = await stat(path);
+		if ((s.mode & 0o022) !== 0) throw new Error(`Insecure trust file permissions: ${path}`);
+		if (typeof process.getuid === "function" && s.uid !== process.getuid()) {
+			throw new Error(`Trust file owner mismatch: ${path}`);
+		}
 	}
-	if (s.size > MAX_TRUST_BYTES) throw new Error("trust file too large");
+	const st = await stat(path);
+	if (st.size > MAX_TRUST_BYTES) throw new Error("trust file too large");
 }
 
 function hashProjectRoot(projectRootRealpath: string): string {
@@ -33,9 +41,7 @@ function requireString(value: unknown, field: string): string {
 	return value;
 }
 
-export async function readTrust(): Promise<TrustFile> {
-	const path = getTrustPath();
-	if (!existsSync(path)) return emptyTrustFile();
+async function readTrustFile(path: string): Promise<TrustFile> {
 	await assertSecure(path);
 	const raw = await readFile(path, "utf-8");
 	const parsed = JSON.parse(raw) as TrustFile;
@@ -69,6 +75,15 @@ export async function readTrust(): Promise<TrustFile> {
 		updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date().toISOString(),
 		trustedProjects: Array.from(deduped.values()),
 	};
+}
+
+/** Read trust with rename migration: new path wins; legacy ssh-policy-trust.json as fallback. */
+export async function readTrust(): Promise<TrustFile> {
+	const path = getTrustPath();
+	if (existsSync(path)) return readTrustFile(path);
+	const legacy = getLegacyTrustPath();
+	if (existsSync(legacy)) return readTrustFile(legacy);
+	return emptyTrustFile();
 }
 
 function secureTmpOpenFlags(): number {

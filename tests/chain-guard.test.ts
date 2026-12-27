@@ -47,7 +47,7 @@ test("subshell, control flow, functions block", () => {
 	assert.equal(chainGuard("f() { echo; }", cfg).ok, false);
 });
 
-test("command substitution blocks (even inside quotes-in-args)", () => {
+test("command substitution blocks", () => {
 	const v = chainGuard("echo $(date)", cfg);
 	assert.equal(v.ok, false);
 	assert.ok(v.violations.some((x) => x.kind === "command_substitution"));
@@ -68,12 +68,8 @@ test("unparseable input fails closed", () => {
 	assert.ok(v.violations.some((x) => x.kind === "uncertain"));
 });
 
-test("empty command fails", () => {
+test("empty command fails; assignments pass", () => {
 	assert.equal(chainGuard("", cfg).ok, false);
-});
-
-test("mode=off skips chain checking", () => {
-	const off = { ...cfg, mode: "off" as const };
-	// off mode still returns verdict; caller skips. Verdict itself remains accurate:
-	assert.equal(chainGuard("a; b", off).ok, false);
+	assert.equal(chainGuard("FOO=bar", cfg).ok, true);
+	assert.equal(chainGuard("FOO=bar cmd --arg", cfg).ok, true);
 });

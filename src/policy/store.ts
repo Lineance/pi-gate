@@ -12,7 +12,9 @@ const MAX_GRANTS = 10_000;
 export interface StorePaths {
 	globalPath: string;
 	projectPath: string;
-	legacyProjectPath: string;
+	/** Pre-rename locations checked when the new file does not exist yet. */
+	legacyGlobalPaths: string[];
+	legacyProjectPaths: string[];
 	projectRoot: string;
 	projectRootRealpath: string;
 	projectId: string;
@@ -34,13 +36,31 @@ export function resolveStorePaths(startCwd: string): StorePaths {
 	const projectId = createHash("sha256").update(projectRootRealpath).digest("hex");
 	const base = join(homedir(), ".pi", "agent");
 	return {
-		globalPath: join(base, "ssh-policy-global.json"),
-		projectPath: join(projectRootRealpath, ".pi", "ssh-bash-permissions.json"),
-		legacyProjectPath: join(base, "ssh-policy-projects", `${projectId}.json`),
+		globalPath: join(base, "ops-gate-grants.json"),
+		projectPath: join(projectRootRealpath, ".pi", "ops-gate-grants.json"),
+		legacyGlobalPaths: [join(base, "ssh-policy-global.json")],
+		legacyProjectPaths: [
+			join(projectRootRealpath, ".pi", "ssh-bash-permissions.json"),
+			join(base, "ssh-policy-projects", `${projectId}.json`),
+		],
 		projectRoot,
 		projectRootRealpath,
 		projectId,
 	};
+}
+
+/**
+ * Read a policy file with rename migration: the new path wins; when missing,
+ * the first existing legacy path is read (old files are never deleted or
+ * rewritten — the next grant write persists to the new location).
+ */
+export async function readPolicyMigrated(path: string, legacyPaths: string[]): Promise<PolicyFile> {
+	if (existsSync(path)) return readPolicy(path);
+	for (const legacy of legacyPaths) {
+		if (!existsSync(legacy)) continue;
+		return readPolicy(legacy);
+	}
+	return emptyPolicyFile();
 }
 
 export async function assertSecurePath(path: string): Promise<void> {

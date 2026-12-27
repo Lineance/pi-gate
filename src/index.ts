@@ -1,26 +1,44 @@
-import { constants as fsConstants } from "node:fs";
+import { constants as fsConstants, existsSync, statSync } from "node:fs";
 import { lstat, mkdir, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_CONFIG, loadOpsGateConfig, type OpsGateConfig } from "./config.ts";
+import {
+	DEFAULT_CONFIG,
+	globalConfigPath,
+	loadOpsGateConfig,
+	projectConfigPath,
+	readConfigFile,
+	type OpsGateConfig,
+} from "./config.ts";
 import { registerOpsGateCommand } from "./commands/ops-gate.ts";
 import { createApprovalGate } from "./gate/approval-gate.ts";
-import { chainGuard, formatChainViolations, type ChainVerdict } from "./gate/chain-guard.ts";
-import { dangerGuard } from "./gate/danger-guard.ts";
-import { pathGuardSegment, pathGuardToolInput, formatPathViolations } from "./gate/path-guard.ts";
-import { commandDomain, routeTool } from "./gate/router.ts";
-import { sshGuard } from "./gate/ssh-guard.ts";
-import { analyzeSegments, type SegmentAnalysis } from "./gate/segments.ts";
+import { chainGuard, type ChainVerdict } from "./gate/chain-guard.ts";
+import { GuardRegistry, type GuardTarget } from "./gate/registry.ts";
+import { RetryGuard } from "./gate/retry-guard.ts";
+import { routeTool, commandDomain } from "./gate/router.ts";
+import { analyzeSegments } from "./gate/segments.ts";
+import { formatGuardReason } from "./reasons.ts";
+import { ChainGuard } from "./gate/guards/chain.ts";
+import { AllowlistGuard } from "./gate/guards/allowlist.ts";
+import { SshGuard } from "./gate/guards/ssh.ts";
+import { PathGuard } from "./gate/guards/path.ts";
+import { DangerGuard } from "./gate/guards/danger.ts";
+import { SecretsGuard } from "./gate/guards/secrets.ts";
+import { WriteScopeGuard } from "./gate/guards/writescope.ts";
+import { InteractiveGuard } from "./gate/guards/interactive.ts";
+import { GitGuard } from "./gate/guards/git.ts";
 import { initAnalysisLog, logAnalysisResult } from "./policy/analysis-log.ts";
 import { buildCommandPreview, isReusableUnsafe } from "./policy/fingerprint.ts";
 import { resolveStorePaths, type StorePaths } from "./policy/store.ts";
+import { isDirectSshFamilyCommand } from "./shell/analyzers/direct-ssh.ts";
 import { buildOpsRules } from "./prompt/ops-rules.ts";
+import { executePolicyChange } from "./tools/ops-gate-policy.ts";
 
 export interface OpsGateExtensionOptions {
 	auditPath?: string;
 }
 
-export default function opsGateExtension(pi: ExtensionAPI, options?: OpsGateExtensionOptions) {
+export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGateExtensionOptions) {
 	const auditPath =
 		options?.auditPath ??
 		join(process.env.HOME || process.env.USERPROFILE || "", ".pi", "agent", "ops-gate-audit.log");
@@ -30,7 +48,6 @@ export default function opsGateExtension(pi: ExtensionAPI, options?: OpsGateExte
 	let gateEnabled = true;
 	let guardHealthy = true;
 	let healthDetail = "not initialized";
-	// Downgraded (chained) commands already approved this session: command hash -> skip re-prompt.
 	const downgradeMemo = new Set<string>();
 
 	async function appendAuditLine(line: string) {
@@ -60,6 +77,20 @@ export default function opsGateExtension(pi: ExtensionAPI, options?: OpsGateExte
 		}
 	}
 
+	// --- guard registry (closed: built-in guards only, fixed order) ---
+	const registry = new GuardRegistry();
+	registry.register(new ChainGuard());
+	registry.register(new AllowlistGuard());
+	registry.register(new SshGuard());
+	registry.register(new PathGuard());
+	registry.register(new DangerGuard());
+	registry.register(new SecretsGuard());
+	registry.register(new WriteScopeGuard());
+	registry.register(new InteractiveGuard());
+	registry.register(new GitGuard());
+
+	const retryGuard = new RetryGuard(() => config.retryGuard);
+
 	const approvalGate = createApprovalGate({
 		getStorePaths: () => {
 			if (!paths) throw new Error("ops-gate: store paths not initialized");
@@ -69,19 +100,79 @@ export default function opsGateExtension(pi: ExtensionAPI, options?: OpsGateExte
 		audit,
 	});
 
+	const getActiveTools = (): string[] => {
+		try {
+			return (pi as any).getActiveTools?.() ?? [];
+		} catch {
+			return [];
+		}
+	};
+
+	const guardCtx = {
+		get config() {
+			return config;
+		},
+		getActiveTools,
+		audit,
+	};
+
+	async function reloadFromDisk(): Promise<void> {
+		const root = paths?.projectRoot ?? process.cwd();
+		const loaded = await loadOpsGateConfig(root);
+		config = loaded.config;
+		gateEnabled = config.enabled;
+	}
+
+	// --- mtime lazy reload: manual edits to config files are picked up ---
+	let globalMtime = 0;
+	let projectMtime = 0;
+	function snapshotMtimes(): void {
+		try {
+			globalMtime = existsSync(globalConfigPath()) ? statSync(globalConfigPath()).mtimeMs : 0;
+		} catch {
+			globalMtime = 0;
+		}
+		try {
+			const p = paths ? projectConfigPath(paths.projectRoot) : null;
+			projectMtime = p && existsSync(p) ? statSync(p).mtimeMs : 0;
+		} catch {
+			projectMtime = 0;
+		}
+	}
+
+	async function maybeReload(): Promise<void> {
+		if (!paths) return;
+		let g = 0;
+		let p = 0;
+		try {
+			g = existsSync(globalConfigPath()) ? statSync(globalConfigPath()).mtimeMs : 0;
+		} catch {}
+		try {
+			const pf = projectConfigPath(paths.projectRoot);
+			p = existsSync(pf) ? statSync(pf).mtimeMs : 0;
+		} catch {}
+		if (g !== globalMtime || p !== projectMtime) {
+			try {
+				await reloadFromDisk();
+				snapshotMtimes();
+			} catch {
+				// reload failure keeps the last good config; startup self-check covers the rest
+			}
+		}
+	}
+
 	registerOpsGateCommand(pi, {
 		getConfig: () => config,
 		getHealth: () => ({ healthy: guardHealthy, detail: healthDetail }),
 		isEnabled: () => gateEnabled,
 		setEnabled: (on: boolean) => {
 			gateEnabled = on;
+			retryGuard.reset();
 			audit({ event: on ? "gate_enabled" : "gate_disabled" }).catch(() => {});
 		},
 		reload: async () => {
-			const root = paths?.projectRoot ?? process.cwd();
-			const loaded = await loadOpsGateConfig(root);
-			config = loaded.config;
-			gateEnabled = config.enabled;
+			await reloadFromDisk();
+			snapshotMtimes();
 		},
 		getPaths: () => paths,
 		revokeSessionByPrefix: approvalGate.revokeSessionByPrefix,
@@ -90,17 +181,18 @@ export default function opsGateExtension(pi: ExtensionAPI, options?: OpsGateExte
 			downgradeMemo.clear();
 		},
 		sessionSize: () => approvalGate.sessionSize(),
+		retryState: () => ({ ...retryGuard.state }),
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
 		approvalGate.clearSession();
 		downgradeMemo.clear();
+		retryGuard.reset();
 		try {
 			paths = resolveStorePaths(ctx.cwd);
-			const loaded = await loadOpsGateConfig(paths.projectRoot);
-			config = loaded.config;
-			gateEnabled = config.enabled;
+			await reloadFromDisk();
 			initAnalysisLog(dirname(paths.globalPath));
+			snapshotMtimes();
 			guardHealthy = true;
 			healthDetail = "ok";
 			ctx.ui.setStatus("ops-gate", ctx.ui.theme.fg("accent", `ops-gate: active (${summarizeRouting()})`));
@@ -122,6 +214,8 @@ export default function opsGateExtension(pi: ExtensionAPI, options?: OpsGateExte
 	}
 
 	pi.on("before_agent_start", async (event: any) => {
+		// New user message: retry halt and counter reset here.
+		retryGuard.onUserTurn();
 		if (!gateEnabled || !config.promptRules.enabled) return undefined;
 		const rules = buildOpsRules(config);
 		if (!rules) return undefined;
@@ -132,162 +226,26 @@ export default function opsGateExtension(pi: ExtensionAPI, options?: OpsGateExte
 		pi.on(boundary, async () => {
 			approvalGate.clearSession();
 			downgradeMemo.clear();
+			retryGuard.reset();
 		});
 	}
 
-	interface GuardOutcome {
-		block?: string;
-		downgradeOnly: boolean;
-		forcePrompt: boolean;
-		uncertain: boolean;
-		chain: ChainVerdict | null;
-		segments: SegmentAnalysis | null;
-	}
-
-	async function runCommandGuards(toolName: string, command: string, hasUI: boolean): Promise<GuardOutcome> {
-		const domain = commandDomain(toolName);
-		const chain = config.chainGuard.mode !== "off" ? chainGuard(command, config.chainGuard) : null;
-		const segments = analyzeSegments(command);
-		const base: GuardOutcome = { downgradeOnly: false, forcePrompt: false, uncertain: segments.uncertain, chain, segments };
-
-		// ③ ChainGuard — single simple command.
-		if (chain && !chain.ok) {
-			if (config.chainGuard.mode === "block") {
-				return { ...base, block: `ops-gate ChainGuard: not a single simple command — ${formatChainViolations(chain.violations)}. Split into multiple tool calls.` };
-			}
-			// downgrade: keep going, approval restricted to Allow Once.
-			return { ...base, downgradeOnly: true };
-		}
-
-		// ④ SshGuard — local bash must not bypass ssh_* tools.
-		if (domain === "local") {
-			const ssh = sshGuard(command, config.sshGuard.enabled);
-			if (ssh.blocked) {
-				return { ...base, block: "ops-gate SshGuard: direct SSH-family commands are blocked — use the ssh_* tools" };
-			}
-		}
-
-		// ⑤ PathGuard — destructive commands need absolute path operands.
-		for (const segment of segments.segments) {
-			const violations = pathGuardSegment(segment, config.pathGuard);
-			if (violations.length > 0) {
-				return { ...base, block: `ops-gate PathGuard: absolute paths required — ${formatPathViolations(violations)}` };
-			}
-		}
-
-		// ⑥ DangerGuard — deny hard-blocks; confirm forces a prompt even with grants.
-		const danger = dangerGuard(command, segments, config.dangerGuard);
-		if (danger.blocked) return { ...base, block: danger.blocked.reason };
-		if (danger.forcePrompt && !hasUI) {
-			return { ...base, block: `ops-gate DangerGuard: command requires confirmation and no UI is available` };
-		}
-
-		return { ...base, forcePrompt: danger.forcePrompt };
-	}
-
-	pi.on("tool_call", async (event: any, ctx) => {
-		// Master switch OFF: zero interference — no guards, no prompts, no audit.
-		if (!gateEnabled) return undefined;
-
-		const toolName = String(event.toolName ?? "");
-		const input = (event.input ?? {}) as Record<string, unknown>;
-
-		// ① Emergency fail-closed: block command tools + gate/deny tools; read-only allow tools pass.
-		if (!guardHealthy) {
-			const routing = routeTool(toolName, config.tools);
-			if (config.commandTools.includes(toolName) || routing.policy !== "allow") {
-				return { block: true, reason: `ops-gate FAIL-CLOSED: ${healthDetail}` };
-			}
-			return undefined;
-		}
-
-		// ② Route
-		const routing = routeTool(toolName, config.tools);
-		if (routing.policy === "deny") {
-			await audit({ event: "deny_routed", toolName });
-			return { block: true, reason: `ops-gate: tool "${toolName}" is deny-listed by config` };
-		}
-
-		const isCommandTool = config.commandTools.includes(toolName);
-		const command = isCommandTool ? String(input.command ?? "") : null;
-
-		if (command !== null) {
-			// ③–⑥ Guard chain (applies to allow AND gate tools; only the prompt differs).
-			const guards = await runCommandGuards(toolName, command, ctx?.hasUI ?? false);
-			if (guards.block) {
-				await audit({ event: "guard_block", toolName, commandPreview: buildCommandPreview(command), reason: guards.block });
-				return { block: true, reason: guards.block };
-			}
-			if (routing.policy === "allow") return undefined;
-			if (guards.downgradeOnly && downgradeMemo.has(command)) return undefined;
-
-			// ⑦ Approval gate
-			const domain = commandDomain(toolName);
-			const analysisComplete = !guards.uncertain && !!guards.chain?.ok;
-			const patterns = (guards.segments?.segments ?? []).map(formatPattern);
-			const reusableUnsafe =
-				!analysisComplete ||
-				isReusableUnsafe(command, undefined, true) ||
-				patterns.length === 0 ||
-				guards.downgradeOnly;
-
-			logAnalysisResult(command, {
-				target: domain === "ssh" ? String(input.target ?? input.host ?? "") : undefined,
-				patternAnalysisComplete: analysisComplete,
-				patterns,
-				reason: guards.uncertain ? "segment_uncertain" : guards.downgradeOnly ? "chain_downgrade" : undefined,
-			}).catch(() => {});
-
-			const result = await approvalGate.handle(ctx, {
+	function buildTarget(toolName: string, input: Record<string, unknown>): GuardTarget {
+		if (config.commandTools.includes(toolName)) {
+			const command = String(input.command ?? "");
+			return {
+				kind: "command",
 				toolName,
-				domain,
-				target: domain === "ssh" ? String(input.target ?? input.host ?? "") : undefined,
+				domain: commandDomain(toolName),
+				target: commandDomain(toolName) === "ssh" ? String(input.target ?? input.host ?? "") : undefined,
 				command,
-				patterns,
-				patternAnalysisComplete: analysisComplete,
-				reusableUnsafe,
-				forcePrompt: guards.forcePrompt,
-			});
-
-			if (!result.allowed) {
-				await audit({ event: "approval_block", toolName, commandPreview: buildCommandPreview(command), reason: result.blockReason });
-				return { block: true, reason: result.blockReason ?? "ops-gate: blocked" };
-			}
-			if (guards.downgradeOnly) downgradeMemo.add(command);
-			await audit({ event: "executed", toolName, commandPreview: buildCommandPreview(command), decision: result.decision, scope: result.scope });
-			return undefined;
+				segments: analyzeSegments(command),
+				chain: config.guards.chain.enabled && config.guards.chain.mode !== "off" ? chainGuard(command, config.guards.chain) : null,
+			};
 		}
+		return { kind: "tool", toolName, input };
+	}
 
-		// Non-command tools: absolute-path check for remote file tools.
-		if (input.path !== undefined) {
-			const violation = pathGuardToolInput(toolName, input.path, config.absolutePathTools, config.pathGuard.allowTilde);
-			if (violation) {
-				await audit({ event: "path_block", toolName, path: String(input.path) });
-				return { block: true, reason: `ops-gate: ${toolName} path must be absolute (or ~/...), got: ${violation.arg}` };
-			}
-		}
-
-		// ⑦ Approval gate for plain tools.
-		if (routing.policy === "gate") {
-			const result = await approvalGate.handle(ctx, {
-				toolName,
-				domain: `tool:${toolName}`,
-				command: stableInputJson(input),
-				patterns: [],
-				reusableUnsafe: false,
-			});
-			if (!result.allowed) {
-				await audit({ event: "approval_block", toolName, reason: result.blockReason });
-				return { block: true, reason: result.blockReason ?? "ops-gate: blocked" };
-			}
-			await audit({ event: "executed", toolName, decision: result.decision, scope: result.scope });
-		}
-
-		return undefined;
-	});
-
-	// Allow pattern for a segment: `head`, or `head <subcommand> *` when the first
-	// non-flag arg exists (docker ps vs docker run don't share one pattern).
 	function formatPattern(segment: { head: string; args: string[] }): string {
 		const sub = segment.args.find((a) => !a.startsWith("-") && a !== "--");
 		if (sub && segment.args.indexOf(sub) <= 2) return `${segment.head} ${sub} *`;
@@ -297,5 +255,176 @@ export default function opsGateExtension(pi: ExtensionAPI, options?: OpsGateExte
 	function stableInputJson(input: Record<string, unknown>): string {
 		const keys = Object.keys(input).sort();
 		return keys.map((k) => `${k}=${typeof input[k] === "string" ? input[k] : JSON.stringify(input[k])}`).join("\n");
+	}
+
+	// --- ops_gate_policy: the only sanctioned config-edit channel ---
+	const registerPolicyTool = () => {
+		pi.registerTool({
+			name: "ops_gate_policy",
+			label: "ops_gate_policy",
+			description:
+				"Propose an ops-gate project config change (deep-merged). Shows a preview and requires explicit user confirmation. Project scope only.",
+			parameters: {
+				type: "object",
+				properties: {
+					patch: {
+						type: "object",
+						additionalProperties: true,
+						description: "Partial ops-gate config, e.g. { guards: { allowlist: { enabled: true, allow: [...] } } }",
+					},
+				},
+				required: ["patch"],
+			},
+			execute: async (_toolCallId, params: any, _signal, _onUpdate, ctx) => {
+				return await executePolicyChange(
+					params?.patch,
+					ctx,
+					{
+						getProjectRoot: () => paths?.projectRoot ?? null,
+						reload: async () => {
+							await reloadFromDisk();
+							snapshotMtimes();
+						},
+						audit,
+					},
+				);
+			},
+		});
+	};
+	registerPolicyTool();
+
+	// --- user_bash: cheap direct-ssh notice only (human-typed commands) ---
+	pi.on("user_bash", async (event: any) => {
+		if (!gateEnabled || !guardHealthy) return;
+		try {
+			if (isDirectSshFamilyCommand(String(event.command ?? ""))) {
+				await audit({ event: "user_bash_direct_ssh", commandPreview: String(event.command ?? "").slice(0, 200) });
+			}
+		} catch {
+			// never fatal for human commands
+		}
+	});
+
+	// --- the pipeline ---
+	pi.on("tool_call", async (event: any, ctx) => {
+		// Master switch OFF: zero interference.
+		if (!gateEnabled) return undefined;
+
+		const toolName = String(event.toolName ?? "");
+		const input = (event.input ?? {}) as Record<string, unknown>;
+
+		// Emergency fail-closed: command tools + gate/deny tools blocked; allow (read-only) pass.
+		if (!guardHealthy) {
+			const routing = routeTool(toolName, config.tools);
+			if (config.commandTools.includes(toolName) || routing.policy !== "allow") {
+				return { block: true, reason: `ops-gate FAIL-CLOSED: ${healthDetail}` };
+			}
+			return undefined;
+		}
+
+		await maybeReload();
+
+		// RetryGuard halted: block everything this turn.
+		if (retryGuard.isHalted()) {
+			const reason = retryGuard.haltedReason();
+			await audit({ event: "halted_block", toolName });
+			return { block: true, reason: formatGuardReason(reason) };
+		}
+
+		// Route
+		const routing = routeTool(toolName, config.tools);
+		if (routing.policy === "deny") {
+			const outcome = await retryGuard.wrap({ kind: "tool", toolName, input }, async () => ({
+				block: { guard: "router", title: "Router", violation: `tool "${toolName}" is deny-listed by config`, hint: "This tool is disabled for this project." },
+				flags: {},
+			}), guardCtx);
+			await audit({ event: "deny_routed", toolName });
+			if (outcome.justHalted) handleJustHalted(ctx);
+			return { block: true, reason: formatGuardReason(outcome.outcome.block!) };
+		}
+
+		const target = buildTarget(toolName, input);
+
+		// Guard chain (linear; runs for allow AND gate tools).
+		const { outcome, justHalted } = await retryGuard.wrap(target, () => registry.run(target, guardCtx), guardCtx);
+		if (justHalted) handleJustHalted(ctx);
+		if (outcome.block) {
+			await audit({ event: "guard_block", toolName, reason: formatGuardReason(outcome.block) });
+			return { block: true, reason: formatGuardReason(outcome.block) };
+		}
+		if (routing.policy === "allow") return undefined; // fully guarded, no approval
+
+		// --- Approval gate ---
+		if (target.kind === "command") {
+			const chain = target.chain;
+			const analysisComplete = chain?.ok === true && !target.segments.uncertain;
+			const patterns = target.segments.segments.map(formatPattern);
+			const reusableUnsafe =
+				!!outcome.flags.downgraded ||
+				!analysisComplete ||
+				patterns.length === 0 ||
+				isReusableUnsafe(target.command, undefined, true);
+
+			logAnalysisResult(target.command, {
+				target: target.domain === "ssh" ? target.target : undefined,
+				patternAnalysisComplete: analysisComplete,
+				patterns,
+				reason: outcome.flags.downgraded ? "chain_downgrade" : analysisComplete ? undefined : "segment_uncertain",
+			}).catch(() => {});
+
+			if (outcome.flags.downgraded && downgradeMemo.has(`${toolName}:${target.command}`)) {
+				return undefined; // already approved once this session for this exact command
+			}
+
+			const result = await approvalGate.handle(ctx, {
+				toolName,
+				domain: target.domain,
+				target: target.target,
+				command: target.command,
+				patterns,
+				patternAnalysisComplete: analysisComplete,
+				reusableUnsafe,
+				forcePrompt: outcome.flags.forcePrompt,
+			});
+
+			if (!result.allowed) {
+				await audit({ event: "approval_block", toolName, commandPreview: buildCommandPreview(target.command), reason: result.blockReason });
+				return { block: true, reason: result.blockReason ?? "ops-gate: blocked." };
+			}
+			if (outcome.flags.downgraded) downgradeMemo.add(`${toolName}:${target.command}`);
+			await audit({ event: "executed", toolName, commandPreview: buildCommandPreview(target.command), decision: result.decision, scope: result.scope, level: result.level });
+			return undefined;
+		}
+
+		// Non-command tool approval.
+		const result = await approvalGate.handle(ctx, {
+			toolName,
+			domain: `tool:${toolName}`,
+			command: stableInputJson(input),
+			patterns: [],
+			reusableUnsafe: false,
+			forcePrompt: outcome.flags.forcePrompt,
+		});
+		if (!result.allowed) {
+			await audit({ event: "approval_block", toolName, reason: result.blockReason });
+			return { block: true, reason: result.blockReason ?? "ops-gate: blocked." };
+		}
+		await audit({ event: "executed", toolName, decision: result.decision, scope: result.scope, level: result.level });
+		return undefined;
+	});
+
+	function handleJustHalted(ctx: any): void {
+		const cfg = config.retryGuard;
+		if (!cfg.enabled) return;
+		try {
+			ctx?.ui?.notify?.(`ops-gate: ${cfg.maxConsecutiveBlocks} consecutive blocks — halted. Agent should report to you.`, "error");
+		} catch {}
+		if (cfg.action === "abort") {
+			try {
+				(ctx as any)?.abort?.();
+			} catch {
+				// abort unsupported: halt-mode blocking still applies for this turn
+			}
+		}
 	}
 }
