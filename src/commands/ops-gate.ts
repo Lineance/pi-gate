@@ -5,6 +5,8 @@ import type { StorePaths } from "../policy/store.ts";
 export interface OpsGateCommandState {
 	getConfig: () => import("../config.ts").OpsGateConfig;
 	getHealth: () => { healthy: boolean; detail: string };
+	isEnabled: () => boolean;
+	setEnabled: (on: boolean) => void;
 	reload: () => Promise<void>;
 	getPaths: () => StorePaths | null;
 	revokeSessionByPrefix: (prefix: string) => { ok: boolean; message: string };
@@ -14,9 +16,14 @@ export interface OpsGateCommandState {
 
 export function registerOpsGateCommand(pi: ExtensionAPI, state: OpsGateCommandState): void {
 	pi.registerCommand("ops-gate", {
-		description: "ops-gate status / reload / grants management",
+		description: "ops-gate on|off / status / reload / grants management",
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
 			const sub = (args ?? "").trim().split(/\s+/)[0] ?? "";
+			if (sub === "on" || sub === "off") {
+				state.setEnabled(sub === "on");
+				ctx.ui.notify(`ops-gate: ${sub === "on" ? "ON — guards + approvals active" : "OFF — all tools pass through untouched"}`, "info");
+				return;
+			}
 			if (sub === "reload") {
 				await state.reload();
 				ctx.ui.notify("ops-gate: config reloaded", "info");
@@ -48,6 +55,7 @@ async function showStatus(ctx: ExtensionCommandContext, state: OpsGateCommandSta
 	const paths = state.getPaths();
 
 	const lines: string[] = [];
+	lines.push(`Switch: ${state.isEnabled() ? "ON" : "OFF (pass-through)"}   —  /ops-gate on|off 切换`);
 	lines.push(`Health: ${health.healthy ? "OK" : `FAIL-CLOSED (${health.detail})`}`);
 	lines.push(`Session grants: ${state.sessionSize()}`);
 	if (paths) lines.push(`Policy store: ${paths.globalPath}${paths.projectPath ? `\nProject store: ${paths.projectPath}` : ""}`);
@@ -79,8 +87,16 @@ async function showStatus(ctx: ExtensionCommandContext, state: OpsGateCommandSta
 		lines.push("Persistent grants: (policy read failed)");
 	}
 
-	const action = await ctx.ui.select(lines.join("\n"), ["Close", "Reload config", "Clear session grants"]);
-	if (action === "Reload config") {
+	const action = await ctx.ui.select(lines.join("\n"), [
+		"Close",
+		state.isEnabled() ? "Turn OFF (pass-through)" : "Turn ON",
+		"Reload config",
+		"Clear session grants",
+	]);
+	if (action === "Turn OFF (pass-through)" || action === "Turn ON") {
+		state.setEnabled(action === "Turn ON");
+		ctx.ui.notify(`ops-gate: ${state.isEnabled() ? "ON" : "OFF"}`, "info");
+	} else if (action === "Reload config") {
 		await state.reload();
 		ctx.ui.notify("ops-gate: config reloaded", "info");
 	} else if (action === "Clear session grants") {

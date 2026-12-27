@@ -49,6 +49,7 @@ pi -e /path/to/pi-ops-gate/src/index.ts
 ```jsonc
 {
   "version": 1,
+  "enabled": true,             // 总开关,运行时 /ops-gate on|off 可切
   "tools": {
     "default": "allow",          // 未列出工具的兜底策略
     "bash": "gate",
@@ -80,19 +81,38 @@ pi -e /path/to/pi-ops-gate/src/index.ts
   },
   "sshGuard": { "enabled": true },
   "approval": { "scopes": ["session", "project"] },
-  "promptRules": { "enabled": true, "text": null },  // null=内置守则;字符串=自定义
+  "promptRules": { "enabled": false, "text": null },  // 默认不进提示词;true=内置守则;字符串=自定义
   "audit": { "enabled": true }
 }
 ```
 
-## 提示词注入(软约束)
+## 开关:自由切换
 
-`before_agent_start` 时向系统提示追加运维守则(单条命令、绝对路径、远程用 ssh_*、被拒不变体重试)。守则让模型第一遍就写合规命令,守卫链保证不听话也过不去 —— **软硬两层,守卫说了算**。`promptRules.text` 可整段替换。
+```
+/ops-gate off     ⇒ 关:零干扰直通(无守卫/无弹窗/无审计),插件等于不存在
+/ops-gate on      ⇒ 开:守卫链 + 审批恢复
+/ops-gate         状态面板(首行显示 Switch: ON/OFF,菜单可直接切)
+/ops-gate reload  重读配置(开关重置为配置值)
+```
+
+配置里也可预设:`"enabled": false`。运行时切换只影响当前会话,重启后回到配置值;切换动作会记入审计日志。
+
+## 提示词注入(软约束,默认关)
+
+`promptRules.enabled` 默认 **false —— 不碰系统提示词**,闸门本身不依赖提示词。需要软约束减少弹窗时,在配置里开:
+
+```jsonc
+{ "promptRules": { "enabled": true } }              // 内置守则(单条命令/绝对路径/远程走ssh_*)
+{ "promptRules": { "enabled": true, "text": "..." } } // 自定义守则整段替换
+```
+
+注入走 `before_agent_start` 追加;开关 OFF 或 promptRules 关闭时 handler 直接返回,提示词零改动。**软硬两层,守卫说了算** —— 守则只是让模型第一遍就写合规命令。
 
 ## 命令
 
 ```
-/ops-gate                状态面板:路由表/守卫开关/会话授权数/持久授权数
+/ops-gate                状态面板:开关/路由表/守卫开关/会话授权数
+/ops-gate on | off       运行时总开关(见上)
 /ops-gate reload         热重载配置
 /ops-gate revoke <前缀>   按指纹前缀撤销会话授权
 /ops-gate clear-session  清空全部会话授权
@@ -102,6 +122,7 @@ pi -e /path/to/pi-ops-gate/src/index.ts
 
 | 场景 | 行为 |
 |---|---|
+| `/ops-gate off` 或 `"enabled": false` | 零干扰直通,无任何守卫/弹窗/审计 |
 | 配置 JSON 非法 / 校验失败 | 启动熔断:gate 类全拒,allow 只读类放行 |
 | bash 解析失败 / 未知 AST 节点 | ChainGuard block |
 | 无 UI(非交互会话) | 未授权一律 block;confirm 名单 block |

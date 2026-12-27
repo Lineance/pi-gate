@@ -30,6 +30,8 @@ export interface ApprovalConfig {
 
 export interface OpsGateConfig {
 	version: 1;
+	/** Master switch. false = plugin passes everything through untouched. */
+	enabled: boolean;
 	/** Three-state routing per tool name; `default` covers unlisted tools. */
 	tools: { default: ToolPolicy } & Record<string, ToolPolicy>;
 	/** Tools whose input.command is shell-parsed by the guard chain. */
@@ -41,12 +43,14 @@ export interface OpsGateConfig {
 	dangerGuard: DangerGuardConfig;
 	sshGuard: { enabled: boolean };
 	approval: ApprovalConfig;
+	/** System-prompt rule injection. OFF by default: the gate works without it. */
 	promptRules: { enabled: boolean; text?: string };
 	audit: { enabled: boolean };
 }
 
 export const DEFAULT_CONFIG: OpsGateConfig = {
 	version: 1,
+	enabled: true,
 	tools: {
 		default: "allow",
 		bash: "gate",
@@ -94,7 +98,7 @@ export const DEFAULT_CONFIG: OpsGateConfig = {
 	},
 	sshGuard: { enabled: true },
 	approval: { scopes: ["session", "project"] },
-	promptRules: { enabled: true },
+	promptRules: { enabled: false },
 	audit: { enabled: true },
 };
 

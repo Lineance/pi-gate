@@ -62,6 +62,26 @@ test("project config overrides global, deep merged", async () => {
 	})();
 });
 
+test("defaults: enabled master switch on, promptRules off", async () => {
+	const dir = makeSandbox();
+	await withEnv(dir, async () => {
+		const loaded = await loadOpsGateConfig(join(dir, "proj"));
+		assert.equal(loaded.config.enabled, true);
+		assert.equal(loaded.config.promptRules.enabled, false);
+	})();
+});
+
+test("enabled:false in config loads fine (runtime pass-through)", async () => {
+	const dir = makeSandbox();
+	writeFileSync(join(dir, ".pi", "agent", "ops-gate.json"), JSON.stringify({ enabled: false }));
+	await withEnv(dir, async () => {
+		const loaded = await loadOpsGateConfig(join(dir, "proj"));
+		assert.equal(loaded.config.enabled, false);
+		// everything else still validates
+		assert.equal(loaded.config.tools.default, "allow");
+	})();
+});
+
 test("invalid policy value throws (fail-closed at startup)", async () => {
 	const dir = makeSandbox();
 	writeFileSync(join(dir, ".pi", "agent", "ops-gate.json"), JSON.stringify({ tools: { bash: "sometimes" } }));

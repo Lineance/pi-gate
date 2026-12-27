@@ -27,6 +27,7 @@ export default function opsGateExtension(pi: ExtensionAPI, options?: OpsGateExte
 
 	let paths: StorePaths | null = null;
 	let config: OpsGateConfig = DEFAULT_CONFIG;
+	let gateEnabled = true;
 	let guardHealthy = true;
 	let healthDetail = "not initialized";
 	// Downgraded (chained) commands already approved this session: command hash -> skip re-prompt.
@@ -71,10 +72,16 @@ export default function opsGateExtension(pi: ExtensionAPI, options?: OpsGateExte
 	registerOpsGateCommand(pi, {
 		getConfig: () => config,
 		getHealth: () => ({ healthy: guardHealthy, detail: healthDetail }),
+		isEnabled: () => gateEnabled,
+		setEnabled: (on: boolean) => {
+			gateEnabled = on;
+			audit({ event: on ? "gate_enabled" : "gate_disabled" }).catch(() => {});
+		},
 		reload: async () => {
 			const root = paths?.projectRoot ?? process.cwd();
 			const loaded = await loadOpsGateConfig(root);
 			config = loaded.config;
+			gateEnabled = config.enabled;
 		},
 		getPaths: () => paths,
 		revokeSessionByPrefix: approvalGate.revokeSessionByPrefix,
@@ -92,6 +99,7 @@ export default function opsGateExtension(pi: ExtensionAPI, options?: OpsGateExte
 			paths = resolveStorePaths(ctx.cwd);
 			const loaded = await loadOpsGateConfig(paths.projectRoot);
 			config = loaded.config;
+			gateEnabled = config.enabled;
 			initAnalysisLog(dirname(paths.globalPath));
 			guardHealthy = true;
 			healthDetail = "ok";
@@ -114,6 +122,7 @@ export default function opsGateExtension(pi: ExtensionAPI, options?: OpsGateExte
 	}
 
 	pi.on("before_agent_start", async (event: any) => {
+		if (!gateEnabled || !config.promptRules.enabled) return undefined;
 		const rules = buildOpsRules(config);
 		if (!rules) return undefined;
 		return { systemPrompt: `${event.systemPrompt}\n\n${rules}` };
@@ -177,6 +186,9 @@ export default function opsGateExtension(pi: ExtensionAPI, options?: OpsGateExte
 	}
 
 	pi.on("tool_call", async (event: any, ctx) => {
+		// Master switch OFF: zero interference — no guards, no prompts, no audit.
+		if (!gateEnabled) return undefined;
+
 		const toolName = String(event.toolName ?? "");
 		const input = (event.input ?? {}) as Record<string, unknown>;
 
