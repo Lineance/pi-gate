@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { globToRegExp } from "./gate/glob.ts";
 import type { ChainGuardConfig } from "./gate/chain-guard.ts";
+import type { NestedSection } from "./gate/guards/nested.ts";
 
 export type ToolPolicy = "allow" | "gate" | "deny";
 export type ApprovalLevel = "once" | "session" | "project" | "auto";
@@ -79,8 +80,15 @@ export interface GitSection {
 	protectedBranches: string[];
 }
 
+export interface SelfConfigSection {
+	enabled: boolean;
+}
+
+export type GateProfile = "standard" | "strict" | "paranoid";
+
 export interface GuardsConfig {
 	chain: ChainSection;
+	nested: NestedSection;
 	allowlist: AllowlistSection;
 	ssh: SshSection;
 	path: PathSection;
@@ -89,6 +97,7 @@ export interface GuardsConfig {
 	writeScope: WriteScopeSection;
 	interactive: InteractiveSection;
 	git: GitSection;
+	selfConfig: SelfConfigSection;
 	[extra: string]: unknown;
 }
 
@@ -102,7 +111,7 @@ export interface ApprovalConfig {
 	levels: { default: ApprovalLevel } & Record<string, ApprovalLevel>;
 }
 
-export interface OpsGateConfig {
+export interface GateConfig {
 	version: 2;
 	enabled: boolean;
 	tools: { default: ToolPolicy } & Record<string, ToolPolicy>;
@@ -118,9 +127,10 @@ export interface OpsGateConfig {
 const INTERACTIVE_HEADS = ["vim", "vi", "nano", "emacs", "less", "more", "top", "htop", "ftp", "telnet"];
 const REPL_HEADS = ["python", "python3", "node", "deno", "irb", "julia", "R", "ghci", "mysql", "psql", "sqlite3", "mongo", "mongosh"];
 
-export const DEFAULT_CONFIG: OpsGateConfig = {
+export const DEFAULT_CONFIG: GateConfig = {
 	version: 2,
 	enabled: true,
+	profile: "standard",
 	tools: {
 		default: "allow",
 		bash: "gate",
@@ -134,6 +144,25 @@ export const DEFAULT_CONFIG: OpsGateConfig = {
 	absolutePathTools: ["ssh_write", "ssh_edit"],
 	guards: {
 		chain: { enabled: true, mode: "block", allowPipes: true, allowArithmetic: false, allowHeredoc: false },
+		nested: {
+			enabled: true,
+			mode: "analyze",
+			maxDepth: 5,
+			shellWrappers: [
+				{ head: "bash", payloadFlag: "-c" },
+				{ head: "sh", payloadFlag: "-c" },
+				{ head: "dash", payloadFlag: "-c" },
+				{ head: "zsh", payloadFlag: "-c" },
+				{ head: "ksh", payloadFlag: "-c" },
+			],
+			interpreters: [
+				{ head: "python", flags: ["-c"] },
+				{ head: "python3", flags: ["-c"] },
+				{ head: "node", flags: ["-e", "--eval"] },
+				{ head: "perl", flags: ["-e"] },
+				{ head: "ruby", flags: ["-e"] },
+			],
+		},
 		allowlist: { enabled: false, allow: [], allowWrapped: false },
 		ssh: {
 			enabled: true,
@@ -177,6 +206,7 @@ export const DEFAULT_CONFIG: OpsGateConfig = {
 		writeScope: { enabled: false, scopes: [] },
 		interactive: { enabled: true, heads: INTERACTIVE_HEADS, replHeads: REPL_HEADS },
 		git: { enabled: true, protectedBranches: ["main", "master", "release/*"] },
+		selfConfig: { enabled: true },
 	},
 	retryGuard: { enabled: true, maxConsecutiveBlocks: 3, action: "abort" },
 	approval: { levels: { default: "session" } },
@@ -190,11 +220,11 @@ const VALID_LEVELS = new Set<ApprovalLevel>(["once", "session", "project", "auto
 const VALID_RETRY_ACTIONS = new Set(["abort", "halt", "notify"]);
 
 export function globalConfigPath(): string {
-	return join(homedir(), ".pi", "agent", "ops-gate.json");
+	return join(homedir(), ".pi", "agent", "gate.json");
 }
 
 export function projectConfigPath(projectRoot: string): string {
-	return join(projectRoot, ".pi", "ops-gate.json");
+	return join(projectRoot, ".pi", "gate.json");
 }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -217,42 +247,54 @@ export function deepMerge<T>(base: T, override: unknown): T {
 }
 
 function checkGlobs(where: string, globs: unknown): void {
-	if (!Array.isArray(globs)) throw new Error(`ops-gate config: ${where} must be an array`);
+	if (!Array.isArray(globs)) throw new Error(`gate config: ${where} must be an array`);
 	for (const g of globs) {
-		if (typeof g !== "string") throw new Error(`ops-gate config: ${where} entries must be strings`);
+		if (typeof g !== "string") throw new Error(`gate config: ${where} entries must be strings`);
 		globToRegExp(g); // throws on pathological input
 	}
 }
 
-export function validateConfig(config: OpsGateConfig): void {
-	if (config.version !== 2) throw new Error(`ops-gate config: unsupported version ${config.version}`);
-	if (typeof config.enabled !== "boolean") throw new Error("ops-gate config: enabled must be boolean");
+const VALID_PROFILES = new Set<GateProfile>(["standard", "strict", "paranoid"]);
+const VALID_NESTED_MODES = new Set(["analyze", "block", "off"]);
+
+export function validateConfig(config: GateConfig): void {
+	if (config.version !== 2) throw new Error(`gate config: unsupported version ${config.version}`);
+	if (typeof config.enabled !== "boolean") throw new Error("gate config: enabled must be boolean");
 	for (const [tool, policy] of Object.entries(config.tools)) {
 		if (!VALID_POLICIES.has(policy as ToolPolicy)) {
-			throw new Error(`ops-gate config: tools."${tool}" must be allow|gate|deny, got: ${policy}`);
+			throw new Error(`gate config: tools."${tool}" must be allow|gate|deny, got: ${policy}`);
 		}
 	}
-	if (!Array.isArray(config.commandTools)) throw new Error("ops-gate config: commandTools must be an array");
-	if (!Array.isArray(config.absolutePathTools)) throw new Error("ops-gate config: absolutePathTools must be an array");
+	if (!Array.isArray(config.commandTools)) throw new Error("gate config: commandTools must be an array");
+	if (!Array.isArray(config.absolutePathTools)) throw new Error("gate config: absolutePathTools must be an array");
 
+	if (!VALID_PROFILES.has(config.profile)) {
+		throw new Error(`gate config: profile must be standard|strict|paranoid, got: ${config.profile}`);
+	}
 	const chain = config.guards.chain;
 	if (!VALID_CHAIN_MODES.has(chain.mode)) {
-		throw new Error(`ops-gate config: guards.chain.mode must be block|downgrade|off, got: ${chain.mode}`);
+		throw new Error(`gate config: guards.chain.mode must be block|downgrade|off, got: ${chain.mode}`);
+	}
+	if (!VALID_NESTED_MODES.has(config.guards.nested.mode)) {
+		throw new Error(`gate config: guards.nested.mode must be analyze|block|off, got: ${config.guards.nested.mode}`);
+	}
+	if (!Number.isInteger(config.guards.nested.maxDepth) || config.guards.nested.maxDepth < 1) {
+		throw new Error("gate config: guards.nested.maxDepth must be an integer >= 1");
 	}
 
 	const al = config.guards.allowlist;
-	if (!Array.isArray(al.allow)) throw new Error("ops-gate config: guards.allowlist.allow must be an array");
+	if (!Array.isArray(al.allow)) throw new Error("gate config: guards.allowlist.allow must be an array");
 	for (const rule of al.allow) {
 		if (!Array.isArray(rule.tools) || rule.tools.length === 0) {
-			throw new Error("ops-gate config: allowlist rule.tools must be a non-empty array");
+			throw new Error("gate config: allowlist rule.tools must be a non-empty array");
 		}
 		for (const t of rule.tools) {
 			if (!config.commandTools.includes(t)) {
-				throw new Error(`ops-gate config: allowlist rule tool "${t}" is not in commandTools`);
+				throw new Error(`gate config: allowlist rule tool "${t}" is not in commandTools`);
 			}
 		}
 		if (typeof rule.head !== "string" || rule.head.length === 0) {
-			throw new Error("ops-gate config: allowlist rule.head must be a non-empty string");
+			throw new Error("gate config: allowlist rule.head must be a non-empty string");
 		}
 		checkGlobs("allowlist rule.paths", rule.paths ?? []);
 		checkGlobs("allowlist rule.targets", rule.targets ?? []);
@@ -266,23 +308,23 @@ export function validateConfig(config: OpsGateConfig): void {
 		try {
 			new RegExp(pattern);
 		} catch (e) {
-			throw new Error(`ops-gate config: guards.danger.denyPatterns has invalid regex ${pattern}: ${e instanceof Error ? e.message : e}`);
+			throw new Error(`gate config: guards.danger.denyPatterns has invalid regex ${pattern}: ${e instanceof Error ? e.message : e}`);
 		}
 	}
 
 	const levels = config.approval.levels;
 	for (const [tool, level] of Object.entries(levels)) {
 		if (!VALID_LEVELS.has(level as ApprovalLevel)) {
-			throw new Error(`ops-gate config: approval.levels."${tool}" must be once|session|project|auto, got: ${level}`);
+			throw new Error(`gate config: approval.levels."${tool}" must be once|session|project|auto, got: ${level}`);
 		}
 	}
 
 	const retry = config.retryGuard;
 	if (!VALID_RETRY_ACTIONS.has(retry.action)) {
-		throw new Error(`ops-gate config: retryGuard.action must be abort|halt|notify, got: ${retry.action}`);
+		throw new Error(`gate config: retryGuard.action must be abort|halt|notify, got: ${retry.action}`);
 	}
 	if (!Number.isInteger(retry.maxConsecutiveBlocks) || retry.maxConsecutiveBlocks < 1) {
-		throw new Error("ops-gate config: retryGuard.maxConsecutiveBlocks must be an integer >= 1");
+		throw new Error("gate config: retryGuard.maxConsecutiveBlocks must be an integer >= 1");
 	}
 }
 
@@ -292,23 +334,50 @@ async function readConfigFile(path: string): Promise<unknown> {
 	try {
 		return JSON.parse(raw);
 	} catch (e) {
-		throw new Error(`ops-gate config: invalid JSON in ${path}: ${e instanceof Error ? e.message : e}`);
+		throw new Error(`gate config: invalid JSON in ${path}: ${e instanceof Error ? e.message : e}`);
 	}
 }
 
 export interface LoadedConfig {
-	config: OpsGateConfig;
+	config: GateConfig;
 	sources: { global: string; project: string | null };
 }
 
 /**
  * Merge defaults + global raw + project raw and validate — without touching disk.
- * Exported so ops_gate_policy can validate a proposed patch before showing it.
+ * Exported so gate_policy can validate a proposed patch before showing it.
  */
-export function simulateConfig(globalRaw: unknown, projectRaw: unknown): OpsGateConfig {
+/**
+ * Named postures (cc-safety-net style capability matrix). Profile is applied
+ * AFTER user merge and WINS over per-field overrides — that is the point.
+ */
+export function applyProfile(config: GateConfig): GateConfig {
+	if (config.profile === "standard") return config;
+	const strict = (): void => {
+		config.guards.chain.allowPipes = false;
+		config.guards.ssh.transfer = "block";
+		config.guards.nested.mode = "block";
+		config.guards.secrets.enabled = true;
+		config.guards.secrets.commandArgs = true;
+		config.guards.selfConfig.enabled = true;
+		config.retryGuard.enabled = true;
+	};
+	if (config.profile === "strict") strict();
+	if (config.profile === "paranoid") {
+		strict();
+		config.guards.chain.mode = "block";
+		config.guards.allowlist.allowWrapped = false;
+		config.guards.interactive.enabled = true;
+		config.guards.path.enabled = true;
+	}
+	return config;
+}
+
+export function simulateConfig(globalRaw: unknown, projectRaw: unknown): GateConfig {
 	let config = deepMerge(DEFAULT_CONFIG, globalRaw);
 	if (projectRaw !== null && projectRaw !== undefined) config = deepMerge(config, projectRaw);
 	validateConfig(config);
+	config = applyProfile(config);
 	return config;
 }
 
@@ -318,7 +387,7 @@ export interface LoadOptions {
 }
 
 /** Load and merge global + project config. Throws on validation failure (fail-closed at startup). */
-export async function loadOpsGateConfig(projectRoot: string | null, options?: LoadOptions): Promise<LoadedConfig> {
+export async function loadGateConfig(projectRoot: string | null, options?: LoadOptions): Promise<LoadedConfig> {
 	const gPath = options?.globalPath ?? globalConfigPath();
 	const pPath = projectRoot ? projectConfigPath(projectRoot) : null;
 	const globalRaw = await readConfigFile(gPath);

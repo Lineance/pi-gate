@@ -36,10 +36,11 @@ export function resolveStorePaths(startCwd: string): StorePaths {
 	const projectId = createHash("sha256").update(projectRootRealpath).digest("hex");
 	const base = join(homedir(), ".pi", "agent");
 	return {
-		globalPath: join(base, "ops-gate-grants.json"),
-		projectPath: join(projectRootRealpath, ".pi", "ops-gate-grants.json"),
-		legacyGlobalPaths: [join(base, "ssh-policy-global.json")],
+		globalPath: join(base, "gate-grants.json"),
+		projectPath: join(projectRootRealpath, ".pi", "gate-grants.json"),
+		legacyGlobalPaths: [join(base, "ops-gate-grants.json"), join(base, "ssh-policy-global.json")],
 		legacyProjectPaths: [
+			join(projectRootRealpath, ".pi", "ops-gate-grants.json"),
 			join(projectRootRealpath, ".pi", "ssh-bash-permissions.json"),
 			join(base, "ssh-policy-projects", `${projectId}.json`),
 		],

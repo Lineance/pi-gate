@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
 	DEFAULT_CONFIG,
-	loadOpsGateConfig,
+	loadGateConfig,
 	simulateConfig,
 	globalConfigPath,
 	projectConfigPath,
@@ -27,7 +27,7 @@ function withEnv(home: string, fn: () => Promise<void>) {
 }
 
 function makeSandbox(): string {
-	const dir = mkdtempSync(join(tmpdir(), "ops-gate-test-"));
+	const dir = mkdtempSync(join(tmpdir(), "gate-test-"));
 	mkdirSync(join(dir, ".pi", "agent"), { recursive: true });
 	mkdirSync(join(dir, "proj", ".pi"), { recursive: true });
 	return dir;
@@ -36,7 +36,7 @@ function makeSandbox(): string {
 test("defaults: v2 shape, enabled on, promptRules off, allowlist off", async () => {
 	const dir = makeSandbox();
 	await withEnv(dir, async () => {
-		const loaded = await loadOpsGateConfig(join(dir, "proj"));
+		const loaded = await loadGateConfig(join(dir, "proj"));
 		assert.equal(loaded.config.version, 2);
 		assert.equal(loaded.config.enabled, true);
 		assert.equal(loaded.config.promptRules.enabled, false);
@@ -51,17 +51,17 @@ test("defaults: v2 shape, enabled on, promptRules off, allowlist off", async () 
 
 test("project config overrides global, deep merged", async () => {
 	const dir = makeSandbox();
-	writeFileSync(join(dir, ".pi", "agent", "ops-gate.json"), JSON.stringify({
+	writeFileSync(join(dir, ".pi", "agent", "gate.json"), JSON.stringify({
 		tools: { bash: "gate", web_fetch: "deny" },
 		guards: { chain: { allowPipes: false }, danger: { confirm: ["systemctl"] } },
 	}));
-	writeFileSync(join(dir, "proj", ".pi", "ops-gate.json"), JSON.stringify({
+	writeFileSync(join(dir, "proj", ".pi", "gate.json"), JSON.stringify({
 		tools: { bash: "allow", extra_tool: "deny" },
 		guards: { chain: { mode: "downgrade" } },
 		approval: { levels: { default: "once" } },
 	}));
 	await withEnv(dir, async () => {
-		const loaded = await loadOpsGateConfig(join(dir, "proj"));
+		const loaded = await loadGateConfig(join(dir, "proj"));
 		const c = loaded.config;
 		assert.equal(c.tools.bash, "allow");
 		assert.equal(c.tools.web_fetch, "deny");
@@ -74,17 +74,17 @@ test("project config overrides global, deep merged", async () => {
 
 test("invalid policy value throws", async () => {
 	const dir = makeSandbox();
-	writeFileSync(join(dir, ".pi", "agent", "ops-gate.json"), JSON.stringify({ tools: { bash: "sometimes" } }));
+	writeFileSync(join(dir, ".pi", "agent", "gate.json"), JSON.stringify({ tools: { bash: "sometimes" } }));
 	await withEnv(dir, async () => {
-		await assert.rejects(() => loadOpsGateConfig(join(dir, "proj")), /allow\|gate\|deny/);
+		await assert.rejects(() => loadGateConfig(join(dir, "proj")), /allow\|gate\|deny/);
 	})();
 });
 
 test("invalid JSON throws", async () => {
 	const dir = makeSandbox();
-	writeFileSync(join(dir, ".pi", "agent", "ops-gate.json"), "{ not json");
+	writeFileSync(join(dir, ".pi", "agent", "gate.json"), "{ not json");
 	await withEnv(dir, async () => {
-		await assert.rejects(() => loadOpsGateConfig(join(dir, "proj")), /invalid JSON/);
+		await assert.rejects(() => loadGateConfig(join(dir, "proj")), /invalid JSON/);
 	})();
 });
 
@@ -109,30 +109,30 @@ test("invalid danger regex throws", () => {
 
 test("enabled:false loads fine (runtime pass-through)", async () => {
 	const dir = makeSandbox();
-	writeFileSync(join(dir, ".pi", "agent", "ops-gate.json"), JSON.stringify({ enabled: false }));
+	writeFileSync(join(dir, ".pi", "agent", "gate.json"), JSON.stringify({ enabled: false }));
 	await withEnv(dir, async () => {
-		const loaded = await loadOpsGateConfig(join(dir, "proj"));
+		const loaded = await loadGateConfig(join(dir, "proj"));
 		assert.equal(loaded.config.enabled, false);
 		assert.equal(loaded.config.tools.default, "allow");
 	})();
 });
 
 test("paths exported", () => {
-	assert.ok(globalConfigPath().includes("ops-gate.json"));
+	assert.ok(globalConfigPath().includes("gate.json"));
 	assert.ok(projectConfigPath("/x").includes(".pi"));
 });
 
-test("loadOpsGateConfig globalPath override replaces the global layer", async () => {
+test("loadGateConfig globalPath override replaces the global layer", async () => {
 	const dir = makeSandbox();
 	// default global config would enable bash gate; override dir disables the gate entirely
-	writeFileSync(join(dir, ".pi", "agent", "ops-gate.json"), JSON.stringify({ tools: { bash: "gate" } }));
+	writeFileSync(join(dir, ".pi", "agent", "gate.json"), JSON.stringify({ tools: { bash: "gate" } }));
 	const profileDir = join(dir, "profile");
 	mkdirSync(profileDir, { recursive: true });
-	writeFileSync(join(profileDir, "ops-gate.json"), JSON.stringify({ enabled: false, tools: { bash: "allow" } }));
+	writeFileSync(join(profileDir, "gate.json"), JSON.stringify({ enabled: false, tools: { bash: "allow" } }));
 	await withEnv(dir, async () => {
-		const loaded = await loadOpsGateConfig(join(dir, "proj"), { globalPath: join(profileDir, "ops-gate.json") });
+		const loaded = await loadGateConfig(join(dir, "proj"), { globalPath: join(profileDir, "gate.json") });
 		assert.equal(loaded.config.enabled, false);          // override layer wins
 		assert.equal(loaded.config.tools.bash, "allow");     // override wins over default global
-		assert.equal(loaded.sources.global, join(profileDir, "ops-gate.json"));
+		assert.equal(loaded.sources.global, join(profileDir, "gate.json"));
 	});
 });

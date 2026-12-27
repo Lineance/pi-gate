@@ -18,7 +18,7 @@ export interface RetryWrapped {
  * "report to the user" reason. Optional ctx.abort() truly ends the run.
  *
  * Reset conditions: a passing tool call (counter only), a new user message
- * (before_agent_start), /ops-gate on, session boundaries.
+ * (before_agent_start), /gate on, session boundaries.
  */
 export class RetryGuard {
 	#state: RetryState = { consecutiveBlocks: 0, halted: false };

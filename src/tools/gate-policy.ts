@@ -23,17 +23,17 @@ function changedKeys(current: unknown, patch: Record<string, unknown>): string[]
 }
 
 /**
- * ops_gate_policy — the only sanctioned way for the agent to change project
+ * gate_policy — the only sanctioned way for the agent to change project
  * config. Flow: validate patch → merged preview → explicit user confirm →
  * write + hot reload + audit. Always prompts; project scope only.
  */
 export async function executePolicyChange(patch: unknown, ctx: ExtensionContext, deps: PolicyToolDeps): Promise<{ content: Array<{ type: string; text: string }> }> {
-	if (!ctx.hasUI) throw new Error("ops_gate_policy requires an interactive session.");
+	if (!ctx.hasUI) throw new Error("gate_policy requires an interactive session.");
 	if (!isPlainObject(patch) || Object.keys(patch).length === 0) {
-		throw new Error("patch must be a non-empty object of ops-gate config fields.");
+		throw new Error("patch must be a non-empty object of gate config fields.");
 	}
 	const root = deps.getProjectRoot();
-	if (!root) throw new Error("ops_gate_policy: project root not initialized.");
+	if (!root) throw new Error("gate_policy: project root not initialized.");
 
 	const projectFile = projectConfigPath(root);
 	const currentRaw = existsSync(projectFile) ? JSON.parse(readFileSync(projectFile, "utf-8")) : {};
@@ -44,9 +44,9 @@ export async function executePolicyChange(patch: unknown, ctx: ExtensionContext,
 
 	const preview = JSON.stringify(merged, null, 2);
 	const keys = changedKeys(currentRaw, patch);
-	const summary = `ops-gate project config patch\nFile: ${projectFile}\nSections touched: ${keys.join(", ") || "(none)"}\n\n${truncate(preview, 2500)}\n\nApply this change?`;
+	const summary = `gate project config patch\nFile: ${projectFile}\nSections touched: ${keys.join(", ") || "(none)"}\n\n${truncate(preview, 2500)}\n\nApply this change?`;
 
-	const ok = await ctx.ui.confirm("ops-gate: apply config patch?", summary);
+	const ok = await ctx.ui.confirm("gate: apply config patch?", summary);
 	if (!ok) {
 		await deps.audit({ event: "config_patch_rejected", keys });
 		throw new Error("User rejected the config change.");

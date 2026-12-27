@@ -8,11 +8,12 @@ import { emptyTrustFile } from "./schema.ts";
 const MAX_TRUST_BYTES = 512 * 1024;
 
 export function getTrustPath(): string {
-	return join(process.env.HOME || process.env.USERPROFILE || "", ".pi", "agent", "ops-gate-trust.json");
+	return join(process.env.HOME || process.env.USERPROFILE || "", ".pi", "agent", "gate-trust.json");
 }
 
-function getLegacyTrustPath(): string {
-	return join(process.env.HOME || process.env.USERPROFILE || "", ".pi", "agent", "ssh-policy-trust.json");
+function getLegacyTrustPaths(): string[] {
+	const base = join(process.env.HOME || process.env.USERPROFILE || "", ".pi", "agent");
+	return [join(base, "ops-gate-trust.json"), join(base, "ssh-policy-trust.json")];
 }
 
 async function assertSecure(path: string) {
@@ -77,12 +78,13 @@ async function readTrustFile(path: string): Promise<TrustFile> {
 	};
 }
 
-/** Read trust with rename migration: new path wins; legacy ssh-policy-trust.json as fallback. */
+/** Read trust with rename migration: new path wins; legacy files as ordered fallback. */
 export async function readTrust(): Promise<TrustFile> {
 	const path = getTrustPath();
 	if (existsSync(path)) return readTrustFile(path);
-	const legacy = getLegacyTrustPath();
-	if (existsSync(legacy)) return readTrustFile(legacy);
+	for (const legacy of getLegacyTrustPaths()) {
+		if (existsSync(legacy)) return readTrustFile(legacy);
+	}
 	return emptyTrustFile();
 }
 

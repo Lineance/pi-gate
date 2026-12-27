@@ -10,7 +10,7 @@ import {
 import { emptyPolicyFile, type PolicyGrant } from "../policy/schema.ts";
 import { readPolicy, readPolicyMigrated, upsertGrant, writePolicy, type StorePaths } from "../policy/store.ts";
 import { isProjectTrusted, trustProject } from "../policy/trust.ts";
-import type { ApprovalLevel, OpsGateConfig } from "../config.ts";
+import type { ApprovalLevel, GateConfig } from "../config.ts";
 
 export type GrantDomain = "ssh" | "bash" | `tool:${string}`;
 
@@ -35,13 +35,13 @@ export interface ApprovalResult {
 
 export interface ApprovalGateDeps {
 	getStorePaths: () => StorePaths;
-	getConfig: () => OpsGateConfig;
+	getConfig: () => GateConfig;
 	audit: (entry: Record<string, unknown>) => Promise<void>;
 }
 
 /** Pure: resolve the effective level for a tool. auto falls back to session unless allowlist is on. */
 export function resolveLevel(
-	levels: OpsGateConfig["approval"]["levels"],
+	levels: GateConfig["approval"]["levels"],
 	toolName: string,
 	allowlistEnabled: boolean,
 ): ApprovalLevel {
@@ -85,7 +85,7 @@ export function createApprovalGate(deps: ApprovalGateDeps) {
 		if (await isProjectTrusted(paths.projectId)) return true;
 		if (!ctx.hasUI) return false;
 		const ok = await ctx.ui.confirm(
-			"Trust project for ops-gate policy?",
+			"Trust project for gate policy?",
 			`Project: ${paths.projectRootRealpath}\nStore: ${paths.projectPath}\n\nAllow this project to persist approvals?`,
 		);
 		if (!ok) return false;
@@ -114,7 +114,7 @@ export function createApprovalGate(deps: ApprovalGateDeps) {
 			} catch (e) {
 				if (!(ctx.hasUI && candidates.some((fp) => sessionGrants.has(fp)))) {
 					await deps.audit({ event: "approval_policy_error", toolName: req.toolName, error: e instanceof Error ? e.message : String(e) });
-					return { allowed: false, level, blockReason: `ops-gate: policy load failed (${e instanceof Error ? e.message : String(e)})` };
+					return { allowed: false, level, blockReason: `gate: policy load failed (${e instanceof Error ? e.message : String(e)})` };
 				}
 			}
 		}
@@ -128,7 +128,7 @@ export function createApprovalGate(deps: ApprovalGateDeps) {
 
 		if (!ctx.hasUI) {
 			await deps.audit({ event: "block_no_ui", toolName: req.toolName });
-			return { allowed: false, level, blockReason: "ops-gate: not approved (no UI available to prompt)" };
+			return { allowed: false, level, blockReason: "gate: not approved (no UI available to prompt)" };
 		}
 
 		const decision = await promptApproval(ctx, {
@@ -148,7 +148,7 @@ export function createApprovalGate(deps: ApprovalGateDeps) {
 				allowed: false,
 				decision,
 				level,
-				blockReason: "ops-gate: the user denied this command. Do not retry variants. Ask the user how to proceed.",
+				blockReason: "gate: the user denied this command. Do not retry variants. Ask the user how to proceed.",
 			};
 		}
 
@@ -163,7 +163,7 @@ export function createApprovalGate(deps: ApprovalGateDeps) {
 			const trustOk = await ensureProjectTrust(ctx);
 			if (!trustOk) {
 				await deps.audit({ event: "trust_denied", toolName: req.toolName });
-				return { allowed: false, decision: "deny", level, blockReason: "ops-gate: project trust denied or cancelled." };
+				return { allowed: false, decision: "deny", level, blockReason: "gate: project trust denied or cancelled." };
 			}
 			const paths = deps.getStorePaths();
 			const existing = existsSync(paths.projectPath) ? await readPolicy(paths.projectPath) : emptyPolicyFile();
@@ -183,7 +183,7 @@ export function createApprovalGate(deps: ApprovalGateDeps) {
 				await writePolicy(paths.projectPath, policy);
 			} catch (e) {
 				await deps.audit({ event: "project_persist_failed", toolName: req.toolName, error: e instanceof Error ? e.message : String(e) });
-				return { allowed: false, decision: "deny", level, blockReason: `ops-gate: project persistence failed (${e instanceof Error ? e.message : String(e)})` };
+				return { allowed: false, decision: "deny", level, blockReason: `gate: project persistence failed (${e instanceof Error ? e.message : String(e)})` };
 			}
 			return { allowed: true, decision, scope: "project", level };
 		}

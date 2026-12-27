@@ -1,5 +1,5 @@
 {
-	"name": "pi-ops-gate",
+	"name": "@laboon85/pi-gate",
 	"version": "0.1.0",
 	"description": "Ops-mode policy gate for pi: pure approval/guard layer over bash & ssh tools. Zero execution capability.",
 	"license": "MIT",

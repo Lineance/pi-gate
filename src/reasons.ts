@@ -8,13 +8,14 @@ function titleCase(id: string): string {
 }
 
 /**
- * Unified English block text. Every sentence <= 15 words.
+ * Single-violation English block text. Every sentence <= 15 words.
  * Hard-boundary guards attach `scope`; the closing line always routes the
  * agent to the user instead of retrying variants.
  */
 export function formatGuardReason(reason: GuardReason): string {
+	const title = reason.title ?? titleCase(reason.guard);
 	const lines: string[] = [];
-	lines.push(`Blocked by ops-gate ${reason.title ?? titleCase(reason.guard)}.`);
+	lines.push(`Blocked by Gate ${title}.`);
 	lines.push(`Violation: ${reason.violation}.`);
 	if (reason.scope) {
 		lines.push(`Scope (complete, do not work around it): ${reason.scope}.`);
@@ -24,6 +25,24 @@ export function formatGuardReason(reason: GuardReason): string {
 	if (!/report|ask the user/i.test(reason.hint)) {
 		lines.push("If you cannot comply, stop and report to the user instead of retrying.");
 	}
+	return lines.join("\n");
+}
+
+/**
+ * Aggregated multi-violation text: one numbered list, every guard's finding
+ * visible at once so the agent fixes everything in a single retry.
+ */
+export function formatGuardReasons(reasons: GuardReason[]): string {
+	if (reasons.length === 1) return formatGuardReason(reasons[0]);
+	const lines: string[] = [`Blocked by Gate: ${reasons.length} violations.`];
+	reasons.forEach((r, i) => {
+		const title = r.title ?? titleCase(r.guard);
+		let item = `${i + 1}. [${title}] ${r.violation}.`;
+		if (r.scope) item += ` Scope: ${r.scope}.`;
+		item += ` Hint: ${r.hint}`;
+		lines.push(item);
+	});
+	lines.push("Fix all listed violations. If you cannot, stop and report to the user.");
 	return lines.join("\n");
 }
 

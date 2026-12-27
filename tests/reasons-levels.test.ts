@@ -13,7 +13,7 @@ test("formatGuardReason: three-line skeleton with scope", () => {
 		hint: "Ask the user to update the project allowlist.",
 	});
 	const lines = text.split("\n");
-	assert.equal(lines[0], "Blocked by ops-gate AllowlistGuard.");
+	assert.equal(lines[0], "Blocked by Gate AllowlistGuard.");
 	assert.match(lines[1], /^Violation: /);
 	assert.ok(lines.some((l) => l.startsWith("Scope (complete, do not work around it):")));
 	assert.ok(lines.some((l) => /^Hint: /.test(l)));

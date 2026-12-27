@@ -5,19 +5,22 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	DEFAULT_CONFIG,
 	globalConfigPath,
-	loadOpsGateConfig,
+	loadGateConfig,
 	projectConfigPath,
 	readConfigFile,
-	type OpsGateConfig,
+	type GateConfig,
 } from "./config.ts";
-import { registerOpsGateCommand } from "./commands/ops-gate.ts";
+import { registerGateCommand } from "./commands/gate.ts";
 import { createApprovalGate } from "./gate/approval-gate.ts";
-import { chainGuard, type ChainVerdict } from "./gate/chain-guard.ts";
+import { chainGuard } from "./gate/chain-guard.ts";
+import { unwrapNested, NestedGuard } from "./gate/guards/nested.ts";
+import { SelfConfigGuard } from "./gate/guards/selfconfig.ts";
+import { redactEntry } from "./audit/redact.ts";
 import { GuardRegistry, type GuardTarget } from "./gate/registry.ts";
 import { RetryGuard } from "./gate/retry-guard.ts";
 import { routeTool, commandDomain } from "./gate/router.ts";
 import { analyzeSegments } from "./gate/segments.ts";
-import { formatGuardReason } from "./reasons.ts";
+import { formatGuardReasons } from "./reasons.ts";
 import { ChainGuard } from "./gate/guards/chain.ts";
 import { AllowlistGuard } from "./gate/guards/allowlist.ts";
 import { SshGuard } from "./gate/guards/ssh.ts";
@@ -30,25 +33,27 @@ import { GitGuard } from "./gate/guards/git.ts";
 import { initAnalysisLog, logAnalysisResult } from "./policy/analysis-log.ts";
 import { buildCommandPreview, isReusableUnsafe } from "./policy/fingerprint.ts";
 import { resolveStorePaths, type StorePaths } from "./policy/store.ts";
+import { getTrustPath } from "./policy/trust.ts";
+import { projectConfigPath } from "./config.ts";
 import { isDirectSshFamilyCommand } from "./shell/analyzers/direct-ssh.ts";
 import { buildOpsRules } from "./prompt/ops-rules.ts";
-import { executePolicyChange } from "./tools/ops-gate-policy.ts";
+import { executePolicyChange } from "./tools/gate-policy.ts";
 
-export interface OpsGateExtensionOptions {
+export interface GateExtensionOptions {
 	auditPath?: string;
 }
 
-export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGateExtensionOptions) {
+export default async function gateExtension(pi: ExtensionAPI, options?: GateExtensionOptions) {
 	const auditPath =
 		options?.auditPath ??
-		join(process.env.HOME || process.env.USERPROFILE || "", ".pi", "agent", "ops-gate-audit.log");
+		join(process.env.HOME || process.env.USERPROFILE || "", ".pi", "agent", "gate-audit.log");
 
 	let paths: StorePaths | null = null;
-	let config: OpsGateConfig = DEFAULT_CONFIG;
+	let config: GateConfig = DEFAULT_CONFIG;
 	let gateEnabled = true;
 	let guardHealthy = true;
 	let healthDetail = "not initialized";
-	/** Global-layer config file; replaced by --ops-gate-config <dir> when given. */
+	/** Global-layer config file; replaced by --gate-config <dir> when given. */
 	let activeGlobalPath: string | null = null;
 	const downgradeMemo = new Set<string>();
 
@@ -76,7 +81,8 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 	async function audit(entry: Record<string, unknown>) {
 		if (!config.audit.enabled) return;
 		try {
-			await appendAuditLine(`${JSON.stringify({ timestamp: new Date().toISOString(), ...entry })}\n`);
+			// secrets auto-redacted before hitting disk (cc-safety-net practice)
+			await appendAuditLine(`${JSON.stringify({ timestamp: new Date().toISOString(), ...redactEntry(entry) })}\n`);
 		} catch {
 			// audit failures are never fatal
 		}
@@ -93,12 +99,13 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 	registry.register(new WriteScopeGuard());
 	registry.register(new InteractiveGuard());
 	registry.register(new GitGuard());
+	registry.register(new SelfConfigGuard());
 
 	const retryGuard = new RetryGuard(() => config.retryGuard);
 
 	const approvalGate = createApprovalGate({
 		getStorePaths: () => {
-			if (!paths) throw new Error("ops-gate: store paths not initialized");
+			if (!paths) throw new Error("gate: store paths not initialized");
 			return paths;
 		},
 		getConfig: () => config,
@@ -113,17 +120,27 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 		}
 	};
 
+	const protectedPaths = (): string[] => {
+		const list: string[] = [activeGlobalFile(), getTrustPath(), auditPath];
+		if (paths) {
+			list.push(paths.globalPath, paths.projectPath, ...paths.legacyGlobalPaths, ...paths.legacyProjectPaths);
+			list.push(projectConfigPath(paths.projectRoot));
+		}
+		return list;
+	};
+
 	const guardCtx = {
 		get config() {
 			return config;
 		},
 		getActiveTools,
 		audit,
+		getProtectedPaths: protectedPaths,
 	};
 
 	async function reloadFromDisk(): Promise<void> {
 		const root = paths?.projectRoot ?? process.cwd();
-		const loaded = await loadOpsGateConfig(root);
+		const loaded = await loadGateConfig(root);
 		config = loaded.config;
 		gateEnabled = config.enabled;
 	}
@@ -169,7 +186,7 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 		}
 	}
 
-	registerOpsGateCommand(pi, {
+	registerGateCommand(pi, {
 		getConfig: () => config,
 		getHealth: () => ({ healthy: guardHealthy, detail: healthDetail }),
 		isEnabled: () => gateEnabled,
@@ -193,9 +210,9 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 		getGlobalConfigFile: () => activeGlobalFile(),
 	});
 
-	// --- CLI flag: --ops-gate-config <dir> replaces the global config layer ---
-	pi.registerFlag("ops-gate-config", {
-		description: "Directory containing ops-gate.json; replaces the global config layer for this session",
+	// --- CLI flag: --gate-config <dir> replaces the global config layer ---
+	pi.registerFlag("gate-config", {
+		description: "Directory containing gate.json; replaces the global config layer for this session",
 		type: "string",
 		default: "",
 	});
@@ -205,11 +222,11 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 		downgradeMemo.clear();
 		retryGuard.reset();
 		try {
-			const flagDir = String((pi as any).getFlag?.("ops-gate-config") ?? "").trim();
+			const flagDir = String((pi as any).getFlag?.("gate-config") ?? "").trim();
 			if (flagDir) {
-				activeGlobalPath = join(expandTilde(flagDir), "ops-gate.json");
+				activeGlobalPath = join(expandTilde(flagDir), "gate.json");
 				if (!existsSync(activeGlobalPath)) {
-					throw new Error(`--ops-gate-config: no ops-gate.json in ${expandTilde(flagDir)}`);
+					throw new Error(`--gate-config: no gate.json in ${expandTilde(flagDir)}`);
 				}
 			}
 			paths = resolveStorePaths(ctx.cwd);
@@ -218,12 +235,12 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 			snapshotMtimes();
 			guardHealthy = true;
 			healthDetail = "ok";
-			ctx.ui.setStatus("ops-gate", ctx.ui.theme.fg("accent", `ops-gate: active (${summarizeRouting()})`));
+			ctx.ui.setStatus("gate", ctx.ui.theme.fg("accent", `gate: active (${summarizeRouting()})`));
 		} catch (e) {
 			guardHealthy = false;
 			healthDetail = e instanceof Error ? e.message : String(e);
-			ctx.ui.setStatus("ops-gate", ctx.ui.theme.fg("error", "ops-gate: FAIL-CLOSED"));
-			ctx.ui.notify(`ops-gate startup failed: ${healthDetail}`, "error");
+			ctx.ui.setStatus("gate", ctx.ui.theme.fg("error", "gate: FAIL-CLOSED"));
+			ctx.ui.notify(`gate startup failed: ${healthDetail}`, "error");
 		}
 	});
 
@@ -280,20 +297,20 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 		return keys.map((k) => `${k}=${typeof input[k] === "string" ? input[k] : JSON.stringify(input[k])}`).join("\n");
 	}
 
-	// --- ops_gate_policy: the only sanctioned config-edit channel ---
+	// --- gate_policy: the only sanctioned config-edit channel ---
 	const registerPolicyTool = () => {
 		pi.registerTool({
-			name: "ops_gate_policy",
-			label: "ops_gate_policy",
+			name: "gate_policy",
+			label: "gate_policy",
 			description:
-				"Propose an ops-gate project config change (deep-merged). Shows a preview and requires explicit user confirmation. Project scope only.",
+				"Propose a gate project config change (deep-merged). Shows a preview and requires explicit user confirmation. Project scope only.",
 			parameters: {
 				type: "object",
 				properties: {
 					patch: {
 						type: "object",
 						additionalProperties: true,
-						description: "Partial ops-gate config, e.g. { guards: { allowlist: { enabled: true, allow: [...] } } }",
+						description: "Partial gate config, e.g. { guards: { allowlist: { enabled: true, allow: [...] } } }",
 					},
 				},
 				required: ["patch"],
@@ -340,7 +357,7 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 		if (!guardHealthy) {
 			const routing = routeTool(toolName, config.tools);
 			if (config.commandTools.includes(toolName) || routing.policy !== "allow") {
-				return { block: true, reason: `ops-gate FAIL-CLOSED: ${healthDetail}` };
+				return { block: true, reason: `gate FAIL-CLOSED: ${healthDetail}` };
 			}
 			return undefined;
 		}
@@ -351,7 +368,7 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 		if (retryGuard.isHalted()) {
 			const reason = retryGuard.haltedReason();
 			await audit({ event: "halted_block", toolName });
-			return { block: true, reason: formatGuardReason(reason) };
+			return { block: true, reason: formatGuardReasons([reason]) };
 		}
 
 		// Route
@@ -363,7 +380,7 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 			}), guardCtx);
 			await audit({ event: "deny_routed", toolName });
 			if (outcome.justHalted) handleJustHalted(ctx);
-			return { block: true, reason: formatGuardReason(outcome.outcome.block!) };
+			return { block: true, reason: formatGuardReasons([outcome.outcome.block!]) };
 		}
 
 		const target = buildTarget(toolName, input);
@@ -372,8 +389,8 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 		const { outcome, justHalted } = await retryGuard.wrap(target, () => registry.run(target, guardCtx), guardCtx);
 		if (justHalted) handleJustHalted(ctx);
 		if (outcome.block) {
-			await audit({ event: "guard_block", toolName, reason: formatGuardReason(outcome.block) });
-			return { block: true, reason: formatGuardReason(outcome.block) };
+			await audit({ event: "guard_block", toolName, reason: formatGuardReasons(outcome.blocks) });
+			return { block: true, reason: formatGuardReasons(outcome.blocks) };
 		}
 		if (routing.policy === "allow") return undefined; // fully guarded, no approval
 
@@ -412,7 +429,7 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 
 			if (!result.allowed) {
 				await audit({ event: "approval_block", toolName, commandPreview: buildCommandPreview(target.command), reason: result.blockReason });
-				return { block: true, reason: result.blockReason ?? "ops-gate: blocked." };
+				return { block: true, reason: result.blockReason ?? "gate: blocked." };
 			}
 			if (outcome.flags.downgraded) downgradeMemo.add(`${toolName}:${target.command}`);
 			await audit({ event: "executed", toolName, commandPreview: buildCommandPreview(target.command), decision: result.decision, scope: result.scope, level: result.level });
@@ -430,7 +447,7 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 		});
 		if (!result.allowed) {
 			await audit({ event: "approval_block", toolName, reason: result.blockReason });
-			return { block: true, reason: result.blockReason ?? "ops-gate: blocked." };
+			return { block: true, reason: result.blockReason ?? "gate: blocked." };
 		}
 		await audit({ event: "executed", toolName, decision: result.decision, scope: result.scope, level: result.level });
 		return undefined;
@@ -440,7 +457,7 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 		const cfg = config.retryGuard;
 		if (!cfg.enabled) return;
 		try {
-			ctx?.ui?.notify?.(`ops-gate: ${cfg.maxConsecutiveBlocks} consecutive blocks — halted. Agent should report to you.`, "error");
+			ctx?.ui?.notify?.(`gate: ${cfg.maxConsecutiveBlocks} consecutive blocks — halted. Agent should report to you.`, "error");
 		} catch {}
 		if (cfg.action === "abort") {
 			try {
