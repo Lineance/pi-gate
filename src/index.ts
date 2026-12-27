@@ -163,6 +163,7 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 		getActiveTools,
 		audit,
 		getProtectedPaths: protectedPaths,
+		getProjectRoot: () => paths?.projectRoot ?? null,
 	};
 
 	async function reloadFromDisk(): Promise<void> {
