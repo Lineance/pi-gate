@@ -1,4 +1,4 @@
-# pi-gate (v1.0.0)
+# pi-gate
 
 [![CI](https://github.com/Lineance/pi-gate/actions/workflows/ci.yml/badge.svg)](https://github.com/Lineance/pi-gate/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@laboon85/pi-gate)](https://www.npmjs.com/package/@laboon85/pi-gate)
