@@ -72,6 +72,77 @@ Fewer round trips = fewer RetryGuard false trips.
 
 Levels cap **new** grants only; existing grants still auto-allow. `forcePrompt` (danger confirm) bypasses all grants. `reusableUnsafe` commands (chained-downgraded, uncertain, relative paths, redirects, ssh payloads) are always capped to Once/Deny.
 
+## Rulebooks: project rule packages with self-tests
+
+A rulebook is a versioned allowlist rule package that **carries its own fixture corpus** — when loaded, every fixture runs through the real chain+allowlist semantics, and ANY mismatch rejects the whole book at startup (fail-closed, cc-safety-net-style).
+
+```jsonc
+// <project>/rulebooks/kubectl-readonly.json
+{
+  "rulebook_version": 1,
+  "name": "kubectl-readonly",
+  "description": "read-only kubectl over ssh_bash",
+  "allow": [
+    { "tools": ["ssh_bash"], "head": "kubectl", "subs": ["logs", "get", "top"] },
+    { "tools": ["bash", "ssh_bash"], "head": "df", "subs": ["-h"] }
+  ],
+  "tests": [
+    { "command": "kubectl logs -n prod api",  "tool": "ssh_bash", "expect": "allowed"  },
+    { "command": "kubectl delete pod api",    "tool": "ssh_bash", "expect": "blocked"  },
+    { "command": "kubectl logs a; kubectl b", "tool": "ssh_bash", "expect": "blocked"  }
+  ]
+}
+```
+
+```jsonc
+// project gate.json
+{ "rulebooks": ["rulebooks/kubectl-readonly.json"] }
+```
+
+- `subs` matches the FIRST token after the head — a subcommand (`logs`) or a primary flag (`-h`).
+- Rulebook rules are appended to the allowlist; the scope layer stays approval-bound.
+- Fixture mismatch → the rulebook is rejected and the session melts down (fail-closed). SHA-256 of every loaded book shows in `/gate guards` and the audit log.
+
+## The /gate guards page: per-guard switches + posture presets
+
+`/gate guards` opens an interactive TUI page:
+
+```
+Gate guards — session toggles (reload resets to config; persist via gate_policy)
+Rulebooks loaded: kubectl-readonly(2r)
+  [x] chain — single command per call · mode=block
+  [x] nested — unwrap / deny hidden payloads · mode=analyze
+  [ ] allowlist — strict scope layer · 2 rules
+  ...
+  [x] selfConfig — gate files write-protected (hard)
+Effective profile: standard
+
+[Toggle a guard…]  [Preset: Daily]  [Preset: Ops]  [Preset: Paranoid]
+```
+
+- **Toggle any guard** individually, session-scoped (reload resets; persist via `gate_policy`).
+- **One-click postures**:
+  - `Daily` — standard profile, cc-safety-net-like everyday use
+  - `Ops` — strict profile + allowlist on (only if a rulebook provides rules; otherwise warns)
+  - `Paranoid` — paranoid profile
+- `retry`/`selfConfig` hard guards show as toggles too; disabling them is session-scoped and audited.
+
+## Prompt rules are bound to guard state
+
+Every enabled guard contributes its own one-line fragment to the system prompt; **disabled guards inject nothing**:
+
+```
+[gate policy]
+1. Run one command per tool call. No chaining, substitution, subshells, control flow, or heredocs.
+2. Never hide commands inside bash -c or interpreter one-liners.
+3. Only commands in the project allowlist are permitted.
+...
+```
+
+- `guards.chain` off → the single-command rule disappears; everything off → zero injection.
+- `promptRules.mode: "off"` disables injection entirely; `promptRules.text` overrides the whole composition with your own rulebook-style text.
+- Enforcement does not depend on prompts — guards are hard; prompts just teach the agent to comply on the first try.
+
 ## Security profiles
 
 ```jsonc
@@ -192,7 +263,7 @@ Drop the legacy paths in v3 once every deployment has migrated.
 npm test    # node --experimental-strip-types --test tests/*.test.ts
 ```
 
-145 tests: chain AST matrix (quotes/escapes/background/heredoc/here-strings/pipes/brace groups), allowlist rule semantics, nested unwrap + interpreter denial, ssh two-channel + registration-state detection, path (incl. `host:` stripping and drive letters), danger/smuggling/indirect channels, secrets, writeScope, interactive, git flag clusters + global options, self-config protection (relative/dir/traversal), RetryGuard state machine, GuardRegistry parallel aggregation (order/crash/flags), config v2 merge + profile precedence + validation, store/trust rename migration, redaction counterexamples, reason formatting, approval levels.
+158 tests: chain AST matrix (quotes/escapes/background/heredoc/here-strings/pipes/brace groups), allowlist rule semantics, nested unwrap + interpreter denial, ssh two-channel + registration-state detection, path (incl. `host:` stripping and drive letters), danger/smuggling/indirect channels, secrets, writeScope, interactive, git flag clusters + global options, self-config protection (relative/dir/traversal), RetryGuard state machine, GuardRegistry parallel aggregation (order/crash/flags), config v2 merge + profile precedence + validation, store/trust rename migration, redaction counterexamples, reason formatting, approval levels.
 
 ## Lineage
 

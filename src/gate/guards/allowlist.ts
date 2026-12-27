@@ -16,10 +16,10 @@ export interface AllowlistVerdict {
 	scopeSummary: string;
 }
 
-function firstPositional(args: string[]): string | null {
+function firstToken(args: string[]): string | null {
 	for (const a of args) {
 		if (a === "--") return null;
-		if (!a.startsWith("-")) return a;
+		return a;
 	}
 	return null;
 }
@@ -29,8 +29,10 @@ function ruleMatches(rule: AllowlistRule, seg: CommandSegment, target: { target?
 		if (target.redirect) return false;
 	}
 	if (rule.subs !== undefined) {
-		const sub = firstPositional(seg.args);
-		if (sub === null || !rule.subs.includes(sub)) return false;
+		// `subs` matches the FIRST token after the head — a subcommand
+		// (`logs`) or a primary flag (`-h`), e.g. { head: "df", subs: ["-h"] }.
+		const tok = firstToken(seg.args);
+		if (tok === null || !rule.subs.includes(tok)) return false;
 	}
 	if (rule.paths !== undefined) {
 		const pathArgs = seg.args.filter((a) => isAbsolutePathArg(a)).map((a) => normalizePathArg(a));
@@ -106,8 +108,8 @@ export class AllowlistGuard implements Guard {
 				const withTargets = candidates.some((r) => r.targets !== undefined);
 				const subsOk = candidates.some((r) => {
 					if (r.subs === undefined) return true;
-					const sub = firstPositional(seg.args);
-					return sub !== null && r.subs.includes(sub);
+					const tok = firstToken(seg.args);
+					return tok !== null && r.subs.includes(tok);
 				});
 				if (!subsOk) dimension = "sub";
 				else if (target.segments.redirect && candidates.every((r) => r.redirect !== true)) dimension = "redirect";

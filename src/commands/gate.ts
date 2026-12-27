@@ -3,6 +3,12 @@ import { readPolicyMigrated } from "../policy/store.ts";
 import type { StorePaths } from "../policy/store.ts";
 import type { GateConfig } from "../config.ts";
 
+export interface GuardRow {
+	id: string;
+	enabled: boolean;
+	detail: string;
+}
+
 export interface GateCommandState {
 	getConfig: () => GateConfig;
 	getHealth: () => { healthy: boolean; detail: string };
@@ -15,11 +21,15 @@ export interface GateCommandState {
 	clearSession: () => void;
 	sessionSize: () => number;
 	retryState: () => { consecutiveBlocks: number; halted: boolean };
+	getSessionConfig: () => import("../config.ts").GateConfig;
+	getRulebooks: () => Array<{ name: string; file: string; sha: string; rules: number }>;
+	toggleGuard: (id: string, on: boolean) => { ok: boolean; message: string };
+	setProfile: (profile: "standard" | "strict" | "paranoid") => { ok: boolean; message: string };
 }
 
 export function registerGateCommand(pi: ExtensionAPI, state: GateCommandState): void {
 	pi.registerCommand("gate", {
-		description: "gate on|off / status / reload / grants management",
+		description: "gate on|off / guards page / status / reload / grants",
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
 			const sub = (args ?? "").trim().split(/\s+/)[0] ?? "";
 			if (sub === "on" || sub === "off") {
@@ -28,6 +38,10 @@ export function registerGateCommand(pi: ExtensionAPI, state: GateCommandState): 
 					sub === "on" ? "gate: ON — guards and approvals active" : "gate: OFF — all tools pass through untouched",
 					"info",
 				);
+				return;
+			}
+			if (sub === "guards") {
+				await guardsPage(ctx, state);
 				return;
 			}
 			if (sub === "reload") {
@@ -129,5 +143,103 @@ async function showStatus(ctx: ExtensionCommandContext, state: GateCommandState)
 	} else if (action === "Clear session grants") {
 		state.clearSession();
 		ctx.ui.notify("gate: session grants cleared", "info");
+	}
+}
+
+
+// ---------- /gate guards: per-guard toggles + posture presets ----------
+
+const GUARD_ORDER: Array<{ key: string; label: string }> = [
+	{ key: "chain", label: "chain — single command per call" },
+	{ key: "nested", label: "nested — unwrap / deny hidden payloads" },
+	{ key: "allowlist", label: "allowlist — strict scope layer" },
+	{ key: "ssh", label: "ssh — block direct ssh in local bash" },
+	{ key: "path", label: "path — absolute paths for destructive cmds" },
+	{ key: "danger", label: "danger — deny/confirm lists" },
+	{ key: "secrets", label: "secrets — credential paths (hard)" },
+	{ key: "writeScope", label: "writeScope — write radius whitelist" },
+	{ key: "interactive", label: "interactive — no REPL/UI programs" },
+	{ key: "git", label: "git — protected branches" },
+	{ key: "selfConfig", label: "selfConfig — gate files write-protected (hard)" },
+];
+
+const GUARD_DETAILS: Record<string, (c: any) => string> = {
+	chain: (c) => `mode=${c.mode}`,
+	nested: (c) => `mode=${c.mode}`,
+	allowlist: (c) => `${c.allow?.length ?? 0} rules`,
+	ssh: (c) => `transfer=${c.transfer}`,
+	path: (c) => "absolute paths",
+	danger: (c) => `deny=${c.deny?.length ?? 0} confirm=${c.confirm?.length ?? 0}`,
+	secrets: (c) => `${c.patterns?.length ?? 0} patterns`,
+	writeScope: (c) => `${c.scopes?.length ?? 0} scopes`,
+	interactive: (c) => "REPL/UI block",
+	git: (c) => `protected=${c.protectedBranches?.join("/") ?? ""}`,
+	selfConfig: (_c) => "always-on channel guard",
+};
+
+async function guardsPage(ctx: ExtensionCommandContext, state: GateCommandState): Promise<void> {
+	if (!ctx.hasUI) {
+		ctx.ui.notify("/gate guards requires UI mode", "error");
+		return;
+	}
+	const sessionConfig = state.getSessionConfig();
+	const effective: Record<string, boolean> = {};
+	for (const { key } of GUARD_ORDER) {
+		effective[key] = (sessionConfig.guards as any)[key]?.enabled !== false;
+	}
+	const rulebooks = state.getRulebooks();
+
+	const lines: string[] = [];
+	lines.push("Gate guards — session toggles (reload resets to config; persist via gate_policy)");
+	lines.push(`Rulebooks loaded: ${rulebooks.length === 0 ? "none" : rulebooks.map((r) => `${r.name}(${r.rules}r)`).join(", ")}`);
+	lines.push("");
+	for (const { key, label } of GUARD_ORDER) {
+		lines.push(`  ${effective[key] ? "[x]" : "[ ]"} ${key} — ${label} · ${GUARD_DETAILS[key]((sessionConfig.guards as any)[key])}`);
+	}
+	lines.push("");
+	lines.push(`Effective profile: ${sessionConfig.profile}`);
+
+	const action = await ctx.ui.select(lines.join("\n"), [
+		"Toggle a guard…",
+		"Preset: Daily (standard — cc-safety-net-like)",
+		"Preset: Ops (strict + allowlist)",
+		"Preset: Paranoid",
+		"Close",
+	]);
+
+	if (action === "Toggle a guard…") {
+		const options = GUARD_ORDER.map(({ key, label }) => `${effective[key] ? "[x]" : "[ ]"} ${key} — ${label}`);
+		const pick = await ctx.ui.select("Toggle which guard? (session scope)", [...options, "Cancel"]);
+		if (pick && pick !== "Cancel") {
+			const key = pick.slice(4).split(" —")[0].trim();
+			const result = state.toggleGuard(key, !effective[key]);
+			ctx.ui.notify(`gate: ${result.message}`, result.ok ? "info" : "warning");
+		}
+		await guardsPage(ctx, state);
+		return;
+	}
+	if (action === "Preset: Daily (standard — cc-safety-net-like)") {
+		state.setProfile("standard");
+		ctx.ui.notify("gate: Daily posture — standard profile", "info");
+		await guardsPage(ctx, state);
+		return;
+	}
+	if (action === "Preset: Ops (strict + allowlist)") {
+		const result = state.setProfile("strict");
+		if (rulebooks.length > 0) {
+			state.toggleGuard("allowlist", true);
+			ctx.ui.notify(`gate: Ops posture — strict + ${rulebooks.reduce((n, r) => n + r.rules, 0)} allowlist rules`, "info");
+		} else {
+			ctx.ui.notify(`gate: ${result.message}; allowlist NOT enabled (no rulebooks configured)`, "warning");
+		}
+		await guardsPage(ctx, state);
+		return;
+	}
+	if (action === "Preset: Paranoid") {
+		state.setProfile("paranoid");
+		state.toggleGuard("allowlist", rulebooks.length > 0);
+		ctx.ui.notify("gate: Paranoid posture", "info");
+		await guardsPage(ctx, state);
+		return;
 	}
 }

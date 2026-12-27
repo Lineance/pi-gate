@@ -33,13 +33,13 @@ function makeSandbox(): string {
 	return dir;
 }
 
-test("defaults: v2 shape, enabled on, promptRules off, allowlist off", async () => {
+test("defaults: v2 shape, enabled on, promptRules auto, allowlist off", async () => {
 	const dir = makeSandbox();
 	await withEnv(dir, async () => {
 		const loaded = await loadGateConfig(join(dir, "proj"));
 		assert.equal(loaded.config.version, 2);
 		assert.equal(loaded.config.enabled, true);
-		assert.equal(loaded.config.promptRules.enabled, false);
+		assert.equal(loaded.config.promptRules.mode, "auto");
 		assert.equal(loaded.config.guards.allowlist.enabled, false);
 		assert.equal(loaded.config.guards.chain.mode, "block");
 		assert.equal(loaded.config.retryGuard.maxConsecutiveBlocks, 3);

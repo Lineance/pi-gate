@@ -121,7 +121,8 @@ export interface GateConfig {
 	guards: GuardsConfig;
 	retryGuard: RetryGuardConfig;
 	approval: ApprovalConfig;
-	promptRules: { enabled: boolean; text?: string };
+	/** Prompt injection bound to guard state: composed per enabled guard. mode "off" = never inject. */
+	promptRules: { mode: "auto" | "off"; text?: string };
 	audit: { enabled: boolean };
 }
 
@@ -215,9 +216,11 @@ export const DEFAULT_CONFIG: GateConfig = {
 		git: { enabled: true, protectedBranches: ["main", "master", "release/*"] },
 		selfConfig: { enabled: true },
 	},
+	/** Project rulebook files (allowlist rule packages with self-tests). Paths resolve against project root. */
+	rulebooks: [],
 	retryGuard: { enabled: true, maxConsecutiveBlocks: 3, action: "abort" },
 	approval: { levels: { default: "session" } },
-	promptRules: { enabled: false },
+	promptRules: { mode: "auto" },
 	audit: { enabled: true },
 };
 
@@ -326,6 +329,13 @@ export function validateConfig(config: GateConfig): void {
 		}
 	}
 
+	if (config.promptRules.mode !== undefined && !["auto", "off"].includes(config.promptRules.mode)) {
+		throw new Error(`gate config: promptRules.mode must be auto|off, got: ${config.promptRules.mode}`);
+	}
+	if (!Array.isArray(config.rulebooks)) throw new Error("gate config: rulebooks must be an array of file paths");
+	for (const rb of config.rulebooks) {
+		if (typeof rb !== "string" || rb.length === 0) throw new Error("gate config: rulebooks entries must be non-empty strings");
+	}
 	const retry = config.retryGuard;
 	if (!VALID_RETRY_ACTIONS.has(retry.action)) {
 		throw new Error(`gate config: retryGuard.action must be abort|halt|notify, got: ${retry.action}`);

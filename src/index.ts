@@ -1,15 +1,22 @@
 import { constants as fsConstants, existsSync, statSync } from "node:fs";
-import { lstat, mkdir, open } from "node:fs/promises";
+import { lstat, mkdir, open, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	DEFAULT_CONFIG,
+	applyProfile,
+	deepMerge,
 	globalConfigPath,
 	loadGateConfig,
 	projectConfigPath,
 	readConfigFile,
+	validateConfig,
+	type AllowlistRule,
 	type GateConfig,
+	type GateProfile,
 } from "./config.ts";
+import { assertRulebook, runRulebookFixtureTests, rulebookSha256, type Rulebook } from "./policy/rulebook.ts";
+import { composePromptRules } from "./prompt/prompt-rules.ts";
 import { registerGateCommand } from "./commands/gate.ts";
 import { createApprovalGate } from "./gate/approval-gate.ts";
 import { chainGuard } from "./gate/chain-guard.ts";
@@ -56,6 +63,28 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 	/** Global-layer config file; replaced by --gate-config <dir> when given. */
 	let activeGlobalPath: string | null = null;
 	const downgradeMemo = new Set<string>();
+
+	// --- session-scoped runtime state (never persisted; /gate guards edits these) ---
+	let sessionProfileOverride: GateProfile | null = null;
+	let sessionGuardOverrides: Record<string, Record<string, unknown>> = {};
+	let rulebookRules: AllowlistRule[] = [];
+	let loadedRulebooks: Array<{ name: string; file: string; sha: string; rules: number }> = [];
+	let sessionConfig: GateConfig = DEFAULT_CONFIG;
+
+	/** Rebuild the session-effective config from disk config + runtime toggles + rulebooks. */
+	function rebuildSessionConfig(): void {
+		let merged = deepMerge(config, { guards: sessionGuardOverrides } as any);
+		if (rulebookRules.length > 0) {
+			merged = deepMerge(merged, {
+				guards: { allowlist: { allow: [...config.guards.allowlist.allow, ...rulebookRules] } },
+			} as any);
+		}
+		if (sessionProfileOverride) {
+			merged = deepMerge(merged, { profile: sessionProfileOverride } as any);
+		}
+		validateConfig(merged);
+		sessionConfig = applyProfile(merged);
+	}
 
 	const expandTilde = (p: string): string =>
 		p.startsWith("~") ? join(process.env.HOME || process.env.USERPROFILE || "", p.slice(1)) : p;
@@ -131,7 +160,7 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 
 	const guardCtx = {
 		get config() {
-			return config;
+			return sessionConfig;
 		},
 		getActiveTools,
 		audit,
@@ -208,6 +237,28 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 		sessionSize: () => approvalGate.sessionSize(),
 		retryState: () => ({ ...retryGuard.state }),
 		getGlobalConfigFile: () => activeGlobalFile(),
+		getSessionConfig: () => sessionConfig,
+		getRulebooks: () => loadedRulebooks,
+		toggleGuard: (id: string, on: boolean) => {
+			sessionGuardOverrides[id] = { ...(sessionGuardOverrides[id] ?? {}), enabled: on };
+			try {
+				rebuildSessionConfig();
+				audit({ event: "guard_toggled", guard: id, enabled: on }, true).catch(() => {});
+				return { ok: true, message: `${id} ${on ? "enabled" : "disabled"} (session scope)` };
+			} catch (e) {
+				return { ok: false, message: e instanceof Error ? e.message : String(e) };
+			}
+		},
+		setProfile: (profile: GateProfile) => {
+			sessionProfileOverride = profile;
+			try {
+				rebuildSessionConfig();
+				audit({ event: "profile_set", profile }, true).catch(() => {});
+				return { ok: true, message: `profile ${profile} (session scope)` };
+			} catch (e) {
+				return { ok: false, message: e instanceof Error ? e.message : String(e) };
+			}
+		},
 	});
 
 	// --- CLI flag: --gate-config <dir> replaces the global config layer ---
