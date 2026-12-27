@@ -1,6 +1,6 @@
-# pi-gate (v2)
+# pi-gate (v2.1)
 
-**Ops-mode policy gate for [pi coding agent](https://github.com/earendil-works/pi). Pure policy layer — zero execution.** Sits in front of every tool call: guard chain + tiered approval. Execution belongs entirely to the pi-native base (`bash`, `ssh_read/write/edit/bash`).
+**Policy gate for [pi coding agent](https://github.com/earendil-works/pi). Pure policy layer — zero execution.** Sits in front of every tool call: guard chain + tiered approval. Execution belongs entirely to the pi-native base (`bash`, `ssh_read/write/edit/bash`).
 
 ```
 LLM ═▶ tool_call ──▶ ┌────────────────────────────────────────┐
@@ -47,6 +47,13 @@ Fewer round trips = fewer RetryGuard false trips.
 
 Profile is applied AFTER your config and **wins over per-field overrides** — one line switches posture; pair it with `--gate-config <dir>` for per-environment policy packs.
 
+## Security notes
+
+- **Self-config protection**: gate-owned files AND their containing directories (`.pi/`, agent dir) are write-protected across destructive commands, redirects (incl. relative paths and `>|`), `sed -i`, `find -exec`, and remote write-tool paths. Reads stay free. The only change channel is `gate_policy`.
+- **Fail-closed**: startup meltdown blocks everything except allow-routed tool targets that still pass SecretsGuard/SelfConfigGuard — a meltdown never opens the vault.
+- **Windows**: POSIX permission/owner checks on policy files are skipped (`process.platform === "win32"`). Threat model: any process able to write `~/.pi/agent/` can plant grants without detection. Treat Windows as dev-only.
+- **Known accepted risks** (documented trade-offs): interpreter payloads denied rather than parsed; file-based scripts (`bash deploy.sh`) opaque; current git branch unknowable without execution; approval pattern granularity (`head sub *`) mitigated by exact-fingerprint co-recording and hard-unsafe channels (redirects/ssh → Allow Once only).
+
 ## Audit redaction
 
 Audit lines pass `redactSecrets()` before hitting disk: `Authorization: Bearer ***`, `API_KEY=***`, known token shapes (`sk-`/`ghp_`/`AKIA`/JWT), basic-auth URLs. Secrets never land in `gate-audit.log`.
@@ -87,7 +94,11 @@ pi install /path/to/pi-gate -l --approve   # project-local
 pi -e /path/to/pi-gate/src/index.ts        # quick test
 ```
 
-Dependency: `bash-parser` (pure JS). Target platform: Linux.
+Dependency: `bash-parser` (pure JS).
+
+**Platform matrix**: Linux is the enforcement target (POSIX permission/owner checks on policy files are active). On Windows the POSIX permission checks are skipped (known trade-off, see Security notes below) — this makes Windows usable for development, not a hardened enforcement target.
+
+**Config directory**: honors `PI_CODING_AGENT_DIR` (pi official override), defaulting to `~/.pi/agent`. All gate-owned files (config, grants, trust, audit) resolve through one shared helper — no split-brain paths.
 
 ## Config v2
 

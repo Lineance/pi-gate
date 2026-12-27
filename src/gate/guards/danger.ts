@@ -12,19 +12,32 @@ export interface DangerVerdict {
  * (`bash -c "a && b"` looks like one simple command). Blocking them keeps
  * the guard-chain guarantee: what you approve is what runs.
  */
-const SHELL_LAUNCHERS = new Set(["sh", "bash", "dash", "zsh", "ksh", "eval", "source", "."]);
+const SHELL_LAUNCHERS = new Set([
+	"sh", "bash", "dash", "zsh", "ksh", "eval", "source", ".",
+	// M2: indirect execution channels — payloads/operands opaque to the chain
+	"xargs", "su", "doas", "setsid", "watch",
+]);
+
+// M7: compile each pattern once; config-declared regexes never recompile per call.
+const regexCache = new Map<string, RegExp | null>();
+function compilePattern(source: string): RegExp | null {
+	let re = regexCache.get(source);
+	if (re === undefined) {
+		try {
+			re = new RegExp(source);
+		} catch {
+			re = null;
+		}
+		regexCache.set(source, re);
+	}
+	return re;
+}
 
 export function dangerCheck(command: string, analysis: SegmentAnalysis, config: DangerSection): DangerVerdict {
 	if (!config.enabled) return { blocked: null, forcePrompt: false };
 
 	const patterns = config.denyPatterns
-		.map((source) => {
-			try {
-				return new RegExp(source);
-			} catch {
-				return null;
-			}
-		})
+		.map((source) => compilePattern(source))
 		.filter((re): re is RegExp => re !== null);
 
 	for (const pattern of patterns) {

@@ -28,6 +28,7 @@ function ctx(guardOverrides: Record<string, unknown> = {}) {
 		getActiveTools: () => ["ssh_bash"],
 		audit: async () => {},
 		getProtectedPaths: () => ["/home/u/.pi/agent/gate.json", "/srv/proj/.pi/gate.json", "/srv/proj/.pi/gate-grants.json"],
+		getProjectRoot: () => "/srv/proj",
 	} as any;
 }
 

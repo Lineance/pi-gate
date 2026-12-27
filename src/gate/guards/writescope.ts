@@ -1,5 +1,6 @@
 import type { Guard, GuardContext, GuardTarget, GuardVerdict } from "../registry.ts";
 import { globMatches, stripHostPrefix } from "../glob.ts";
+import { isAbsolutePathArg, normalizePathArg } from "../../paths.ts";
 import type { PathSection } from "../../config.ts";
 
 function writeTargetsOfCommand(target: Extract<GuardTarget, { kind: "command" }>, pathCfg: PathSection): string[] {
@@ -14,12 +15,12 @@ function writeTargetsOfCommand(target: Extract<GuardTarget, { kind: "command" }>
 			}
 			if (!operandsOnly && arg.startsWith("-")) continue;
 			const stripped = stripHostPrefix(arg);
-			if (stripped.startsWith("/") || stripped.startsWith("~/")) targets.push(stripped);
+			if (isAbsolutePathArg(stripped)) targets.push(normalizePathArg(stripped));
 		}
 	}
 	for (const r of target.segments.redirectTargets) {
 		const stripped = stripHostPrefix(r);
-		if (stripped.startsWith("/") || stripped.startsWith("~/")) targets.push(stripped);
+		if (isAbsolutePathArg(stripped)) targets.push(normalizePathArg(stripped));
 	}
 	return targets;
 }
@@ -49,7 +50,7 @@ export class WriteScopeGuard implements Guard {
 			const p = target.input.path;
 			if (typeof p === "string") {
 				const stripped = stripHostPrefix(p);
-				if (stripped.startsWith("/") || stripped.startsWith("~/")) targets.push(stripped);
+				if (isAbsolutePathArg(stripped)) targets.push(normalizePathArg(stripped));
 			}
 		}
 

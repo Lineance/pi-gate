@@ -36,7 +36,9 @@ export interface ApprovalResult {
 export interface ApprovalGateDeps {
 	getStorePaths: () => StorePaths;
 	getConfig: () => GateConfig;
-	audit: (entry: Record<string, unknown>) => Promise<void>;
+	audit: (entry: Record<string, unknown>, force?: boolean) => Promise<void>;
+	/** L6: visibility — audit when legacy grant files silently take effect. */
+	onLegacyGrants?: (file: string) => void;
 }
 
 /** Pure: resolve the effective level for a tool. auto falls back to session unless allowlist is on. */
@@ -70,11 +72,11 @@ export function createApprovalGate(deps: ApprovalGateDeps) {
 
 	async function readEffectiveFingerprints(): Promise<Set<string>> {
 		const paths = deps.getStorePaths();
-		const global = await readPolicyMigrated(paths.globalPath, paths.legacyGlobalPaths);
+		const global = await readPolicyMigrated(paths.globalPath, paths.legacyGlobalPaths, (f) => deps.onLegacyGrants?.(f));
 		const effective = new Set(global.grants.map((g) => g.fingerprint));
 		const trusted = await isProjectTrusted(paths.projectId);
 		if (trusted) {
-			const project = await readPolicyMigrated(paths.projectPath, paths.legacyProjectPaths);
+			const project = await readPolicyMigrated(paths.projectPath, paths.legacyProjectPaths, (f) => deps.onLegacyGrants?.(f));
 			for (const g of project.grants) effective.add(g.fingerprint);
 		}
 		return effective;
@@ -155,7 +157,10 @@ export function createApprovalGate(deps: ApprovalGateDeps) {
 		const recordFingerprints = req.domain === "tool" ? [exact] : patternFingerprints.length > 0 ? patternFingerprints : [exact];
 
 		if (decision === "allow_session") {
-			for (const fp of recordFingerprints) sessionGrants.add(fp);
+			// H4: record BOTH pattern fingerprints and the exact one — later
+			// commands matching the exact text auto-allow even if pattern
+			// extraction changes.
+			for (const fp of [...recordFingerprints, exact]) sessionGrants.add(fp);
 			return { allowed: true, decision, scope: "session", level };
 		}
 
@@ -169,7 +174,7 @@ export function createApprovalGate(deps: ApprovalGateDeps) {
 			const existing = existsSync(paths.projectPath) ? await readPolicy(paths.projectPath) : emptyPolicyFile();
 			const previews = req.domain === "tool" ? ["(tool input)"] : req.patterns?.length ? req.patterns : [req.command ?? ""];
 			let policy = existing;
-			recordFingerprints.forEach((fp, i) => {
+			fingerprints.forEach((fp, i) => {
 				const grant: PolicyGrant = {
 					fingerprint: fp,
 					target: req.target ?? req.toolName,

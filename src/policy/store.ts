@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants as FS_CONSTANTS, existsSync, realpathSync } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { resolveAgentDir } from "../paths.ts";
 import type { PermissionDomain, PolicyFile, PolicyGrant } from "./schema.ts";
 import { emptyPolicyFile } from "./schema.ts";
 
@@ -34,7 +34,7 @@ export function resolveStorePaths(startCwd: string): StorePaths {
 	const projectRoot = resolveProjectRoot(startCwd);
 	const projectRootRealpath = realpathSync(projectRoot);
 	const projectId = createHash("sha256").update(projectRootRealpath).digest("hex");
-	const base = join(homedir(), ".pi", "agent");
+	const base = resolveAgentDir();
 	return {
 		globalPath: join(base, "gate-grants.json"),
 		projectPath: join(projectRootRealpath, ".pi", "gate-grants.json"),
@@ -55,10 +55,15 @@ export function resolveStorePaths(startCwd: string): StorePaths {
  * the first existing legacy path is read (old files are never deleted or
  * rewritten — the next grant write persists to the new location).
  */
-export async function readPolicyMigrated(path: string, legacyPaths: string[]): Promise<PolicyFile> {
+export async function readPolicyMigrated(
+	path: string,
+	legacyPaths: string[],
+	onLegacy?: (file: string) => void,
+): Promise<PolicyFile> {
 	if (existsSync(path)) return readPolicy(path);
 	for (const legacy of legacyPaths) {
 		if (!existsSync(legacy)) continue;
+		onLegacy?.(legacy);
 		return readPolicy(legacy);
 	}
 	return emptyPolicyFile();
@@ -80,10 +85,27 @@ export async function assertSecurePath(path: string): Promise<void> {
 	if (st.size > MAX_POLICY_BYTES) throw new Error(`Policy file too large: ${path}`);
 }
 
+/** M5: open with O_NOFOLLOW where available, re-stat via the open handle, then read. */
+export async function secureReadFile(path: string): Promise<string> {
+	const noFollow = (FS_CONSTANTS as any).O_NOFOLLOW ?? 0;
+	const handle = await open(path, FS_CONSTANTS.O_RDONLY | noFollow);
+	try {
+		const st = await handle.stat();
+		if (!st.isFile()) throw new Error(`Not a regular file: ${path}`);
+		if (process.platform !== "win32" && typeof process.getuid === "function") {
+			if ((st.mode & 0o022) !== 0) throw new Error(`Insecure file permissions: ${path}`);
+			if (st.uid !== process.getuid()) throw new Error(`File owner mismatch: ${path}`);
+		}
+		return await handle.readFile("utf-8");
+	} finally {
+		await handle.close();
+	}
+}
+
 export async function readPolicy(path: string): Promise<PolicyFile> {
 	if (!existsSync(path)) return emptyPolicyFile();
 	await assertSecurePath(path);
-	const raw = await readFile(path, "utf-8");
+	const raw = await secureReadFile(path);
 	const parsed = JSON.parse(raw) as PolicyFile & { version: number };
 	if (!parsed || !Array.isArray(parsed.grants)) {
 		throw new Error(`Invalid policy schema: ${path}`);
@@ -196,10 +218,6 @@ export function removeGrantByPrefix(policy: PolicyFile, prefix: string): { polic
 	};
 }
 
-export interface PermissionsConfigResult {
-	ssh: { enabled: boolean };
-	bash: { enabled: boolean };
-}
 
 interface PermissionsFile {
 	version: number;
@@ -216,102 +234,13 @@ async function readSecurePermissionsFile(path: string): Promise<PermissionsFile 
 	return JSON.parse(raw) as PermissionsFile;
 }
 
-export async function readPermissionsConfig(projectDir: string): Promise<PermissionsConfigResult> {
-	const home = process.env.HOME || homedir();
-	const globalPath = join(home, ".pi", "agent", "permissions.json");
-	// Resolve project root (git root) to ensure consistent path regardless of cwd
-	const projectRoot = resolveProjectRoot(projectDir);
-	const projectPath = join(projectRoot, ".pi", "permissions.json");
-
-	// Defaults: ssh enabled, bash disabled
-	const result: PermissionsConfigResult = {
-		ssh: { enabled: true },
-		bash: { enabled: false },
-	};
-
-	// Try reading global config
-	try {
-		const parsed = await readSecurePermissionsFile(globalPath);
-		if (parsed?.permissions?.ssh?.enabled !== undefined) {
-			result.ssh.enabled = Boolean(parsed.permissions.ssh.enabled);
-		}
-		if (parsed?.permissions?.bash?.enabled !== undefined) {
-			result.bash.enabled = Boolean(parsed.permissions.bash.enabled);
-		}
-	} catch {
-		// Ignore errors reading global config
-	}
-
-	// Try reading project config (overrides global)
-	try {
-		const parsed = await readSecurePermissionsFile(projectPath);
-		if (parsed?.permissions?.ssh?.enabled !== undefined) {
-			result.ssh.enabled = Boolean(parsed.permissions.ssh.enabled);
-		}
-		if (parsed?.permissions?.bash?.enabled !== undefined) {
-			result.bash.enabled = Boolean(parsed.permissions.bash.enabled);
-		}
-	} catch {
-		// Ignore errors reading project config
-	}
-
-	return result;
-}
 
 /**
  * Read only the global permissions config (ignoring project overrides).
  * Used by /permissions when saving to global scope.
  */
-export async function readGlobalPermissionsConfig(): Promise<PermissionsConfigResult> {
-	const home = process.env.HOME || homedir();
-	const globalPath = join(home, ".pi", "agent", "permissions.json");
-
-	// Defaults: ssh enabled, bash disabled
-	const result: PermissionsConfigResult = {
-		ssh: { enabled: true },
-		bash: { enabled: false },
-	};
-
-	try {
-		const parsed = await readSecurePermissionsFile(globalPath);
-		if (parsed?.permissions?.ssh?.enabled !== undefined) {
-			result.ssh.enabled = Boolean(parsed.permissions.ssh.enabled);
-		}
-		if (parsed?.permissions?.bash?.enabled !== undefined) {
-			result.bash.enabled = Boolean(parsed.permissions.bash.enabled);
-		}
-	} catch {
-		// Ignore errors reading global config
-	}
-
-	return result;
-}
 
 /**
  * Read only the project permissions config (ignoring global).
  * Used by /permissions when saving to project scope.
  */
-export async function readProjectPermissionsConfig(projectDir: string): Promise<PermissionsConfigResult> {
-	const projectRoot = resolveProjectRoot(projectDir);
-	const projectPath = join(projectRoot, ".pi", "permissions.json");
-
-	// Defaults: ssh enabled, bash disabled
-	const result: PermissionsConfigResult = {
-		ssh: { enabled: true },
-		bash: { enabled: false },
-	};
-
-	try {
-		const parsed = await readSecurePermissionsFile(projectPath);
-		if (parsed?.permissions?.ssh?.enabled !== undefined) {
-			result.ssh.enabled = Boolean(parsed.permissions.ssh.enabled);
-		}
-		if (parsed?.permissions?.bash?.enabled !== undefined) {
-			result.bash.enabled = Boolean(parsed.permissions.bash.enabled);
-		}
-	} catch {
-		// Ignore errors reading project config
-	}
-
-	return result;
-}

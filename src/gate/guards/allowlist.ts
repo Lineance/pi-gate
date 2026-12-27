@@ -2,6 +2,7 @@ import type { AllowlistRule } from "../../config.ts";
 import type { Guard, GuardContext, GuardTarget, GuardVerdict } from "../registry.ts";
 import { globMatches, globToRegExp } from "../glob.ts";
 import type { CommandSegment } from "../segments.ts";
+import { isAbsolutePathArg, normalizePathArg } from "../../paths.ts";
 
 export interface AllowlistMiss {
 	segment: string;
@@ -32,7 +33,7 @@ function ruleMatches(rule: AllowlistRule, seg: CommandSegment, target: { target?
 		if (sub === null || !rule.subs.includes(sub)) return false;
 	}
 	if (rule.paths !== undefined) {
-		const pathArgs = seg.args.filter((a) => a.startsWith("/") || a.startsWith("~/"));
+		const pathArgs = seg.args.filter((a) => isAbsolutePathArg(a)).map((a) => normalizePathArg(a));
 		for (const p of pathArgs) {
 			if (!globMatches(p, rule.paths)) return false;
 		}

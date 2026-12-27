@@ -1,30 +1,62 @@
 import type { Guard, GuardContext, GuardTarget, GuardVerdict } from "../registry.ts";
-import { stripHostPrefix } from "../glob.ts";
+import { isAbsolutePathArg, normalizePathArg } from "../../paths.ts";
+import { resolve } from "node:path";
+import { homedir } from "node:os";
+import { expandTildePath } from "../../paths.ts";
 
 export interface SelfConfigSection {
 	enabled: boolean;
 }
 
+const PATH_PARAM_KEYS = ["path", "file", "target_path", "filepath", "filename", "glob"];
+
+/** C2: candidate resolution — tilde expansion, project-root relative resolve,
+ * backslash normalization. Compare RESOLVED forms, never raw suffixes.
+ */
+function resolveCandidate(candidate: string, ctx: GuardContext): string {
+	const root = ctx.getProjectRoot() ?? process.cwd();
+	return normalizePathArg(resolve(root, expandTildePath(candidate))).replace(/\/$/, "").toLowerCase();
+}
+
+function protectedSet(ctx: GuardContext): { files: Set<string>; dirs: string[] } {
+	const files = new Set<string>();
+	const dirs: string[] = [];
+	for (const p of ctx.getProtectedPaths()) {
+		// Resolve BOTH sides through the same host path logic so comparisons
+		// are consistent even when fixtures use POSIX paths on a Windows host.
+		const root = ctx.getProjectRoot() ?? process.cwd();
+		const r = normalizePathArg(resolve(root, expandTildePath(p))).replace(/\/$/, "").toLowerCase();
+		files.add(r);
+		// C2 fix #2: protect the CONTAINING directory too (.pi/, agent dir) so
+		// `rm -rf .pi` cannot silently delete config + grants + trust.
+		dirs.push(r.split("/").slice(0, -1).join("/"));
+	}
+	return { files, dirs };
+}
+
+function hitResolved(candidate: string, prot: { files: Set<string>; dirs: string[] }): string | null {
+	if (prot.files.has(candidate)) return candidate;
+	for (const dir of prot.dirs) {
+		if (dir && (candidate === dir || candidate.startsWith(`${dir}/`))) return candidate;
+	}
+	return null;
+}
+
 /**
- * SelfConfigGuard: gate must not be editable behind its own approval flow.
+ * SelfConfigGuard: gate-owned files and their directories are write-protected.
+ * The only sanctioned change channel is the gate_policy tool.
  *
- * Any WRITE-capable operation that touches the gate's own files — config
- * (gate.json), grants, trust, audit log (current or legacy names) — is
- * blocked. The only sanctioned change channel is the gate_policy tool,
- * which always shows a preview and asks the user.
- *
- * Write-capable surfaces checked:
- * - command: destructive-head operands, `>`/`>>` redirect targets,
- *   `sed -i`/`--in-place` operands (in any segment, host prefixes stripped)
- * - tool: write/edit/ssh_write/ssh_edit `path` params
+ * Write-capable surfaces checked (audit C2 fix #3):
+ * - destructive-head operands, `>`/`>>`/`>|` redirect targets,
+ *   `sed -i`/`--in-place` operands, `find -exec/-execdir/-ok/-okdir` presence
+ *   (fail-closed: any find -exec touching a protected path is denied — the
+ *   payload command is not analyzed), `tee`
+ * - tool `path`-family params (write/edit/ssh_write/ssh_edit, audit L3)
  * Reads stay free: `cat .pi/gate.json` is fine.
  */
 export class SelfConfigGuard implements Guard {
 	id = "selfConfig";
 	label = "SelfConfigGuard";
-
-	/** Suffix match depth keeps this cheap while avoiding bare-basename false hits. */
-	private static SUFFIX_SEGMENTS = 3;
 
 	appliesTo(target: GuardTarget): boolean {
 		return true;
@@ -33,32 +65,33 @@ export class SelfConfigGuard implements Guard {
 	check(target: GuardTarget, ctx: GuardContext): GuardVerdict {
 		const cfg = ctx.config.guards.selfConfig;
 		if (!cfg.enabled) return { action: "pass" };
-		const protectedPaths = ctx.getProtectedPaths();
-		if (protectedPaths.length === 0) return { action: "pass" };
+		const prot = protectedSet(ctx);
+		if (prot.files.size === 0) return { action: "pass" };
 
-		const suffixes = protectedPaths.map((p) => this.suffix(p));
-		const hit = (candidate: string): string | null => {
-			const clean = stripHostPrefix(candidate).toLowerCase();
-			if (clean.length === 0) return null;
-			for (const suffix of suffixes) {
-				if (clean.endsWith(suffix)) return candidate;
-			}
-			return null;
-		};
-
-		const checkArgs = (segmentHead: string, args: string[]): string | null => {
-			for (const arg of args) {
-				const found = hit(arg);
-				if (found) return found;
+		const checkCandidate = (candidate: string, where: string): GuardVerdict | null => {
+			const found = hitResolved(resolveCandidate(candidate, ctx), prot);
+			if (found !== null) {
+				return {
+					action: "block",
+					reason: {
+						guard: this.id,
+						title: this.label,
+						violation: `\`${found}\` is a protected gate file (write via \`${where}\`)`,
+						hint: "Use the gate_policy tool to change policy. It previews and asks the user.",
+					},
+				};
 			}
 			return null;
 		};
 
 		if (target.kind === "tool") {
-			const p = target.input.path;
-			if (typeof p === "string") {
-				const found = hit(p);
-				if (found) return this.block(found, target.toolName);
+			const input = target.input as Record<string, unknown>;
+			for (const key of PATH_PARAM_KEYS) {
+				const v = input[key];
+				if (typeof v === "string" && v.length > 0) {
+					const verdict = checkCandidate(v, target.toolName);
+					if (verdict) return verdict;
+				}
 			}
 			return { action: "pass" };
 		}
@@ -66,8 +99,12 @@ export class SelfConfigGuard implements Guard {
 		for (const seg of target.segments.segments) {
 			const destructive = ctx.config.guards.path.destructive.includes(seg.head);
 			const sedInPlace = seg.head === "sed" && seg.args.some((a) => a === "-i" || a === "--in-place");
-			const editorsWrite = ["tee"].includes(seg.head);
-			if (!destructive && !sedInPlace && !editorsWrite) continue;
+			const tee = seg.head === "tee";
+			// C2 fix #3: find with any exec-family flag is a write channel —
+			// fail closed if the scanned tree could touch protected paths.
+			const findExec = seg.head === "find" && seg.args.some((a) => /^-(exec|execdir|ok|okdir)/.test(a));
+			if (!destructive && !sedInPlace && !tee && !findExec) continue;
+
 			let operandsOnly = false;
 			const operands: string[] = [];
 			for (const arg of seg.args) {
@@ -75,35 +112,29 @@ export class SelfConfigGuard implements Guard {
 					operandsOnly = true;
 					continue;
 				}
-				if (!operandsOnly && arg.startsWith("-") && !sedInPlace) continue;
+				if (!operandsOnly && arg.startsWith("-") && !(sedInPlace && (arg === "-i" || arg === "--in-place"))) continue;
 				operands.push(arg);
 			}
-			const found = checkArgs(seg.head, operands);
-			if (found) return this.block(found, seg.head);
+			if (findExec) {
+				// any path-looking operand of `find … -exec` is suspect
+				for (const op of operands) {
+					if (isAbsolutePathArg(op) || op.startsWith(".")) {
+						const verdict = checkCandidate(op, `find -exec`);
+						if (verdict) return verdict;
+					}
+				}
+				continue;
+			}
+			for (const op of operands) {
+				const verdict = checkCandidate(op, seg.head);
+				if (verdict) return verdict;
+			}
 		}
 
 		for (const redirect of target.segments.redirectTargets) {
-			const found = hit(redirect);
-			if (found) return this.block(found, "redirect");
+			const verdict = checkCandidate(redirect, "redirect");
+			if (verdict) return verdict;
 		}
 		return { action: "pass" };
-	}
-
-	private suffix(p: string): string {
-		const clean = stripHostPrefix(p).toLowerCase().replace(/[\\/]+$/, "");
-		const parts = clean.split(/[\\/]/).filter(Boolean);
-		return parts.slice(-SelfConfigGuard.SUFFIX_SEGMENTS).join("/");
-	}
-
-	private block(found: string, where: string): GuardVerdict {
-		return {
-			action: "block",
-			reason: {
-				guard: this.id,
-				title: this.label,
-				violation: `\`${found}\` is a protected gate file (write via \`${where}\`)`,
-				hint: "Use the gate_policy tool to change policy. It previews and asks the user.",
-			},
-		};
 	}
 }

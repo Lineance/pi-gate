@@ -3,16 +3,18 @@ import { constants as FS_CONSTANTS, existsSync } from "node:fs";
 import { lstat, mkdir, open, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { TrustFile } from "./schema.ts";
+import { secureReadFile } from "./store.ts";
+import { resolveAgentDir } from "../paths.ts";
 import { emptyTrustFile } from "./schema.ts";
 
 const MAX_TRUST_BYTES = 512 * 1024;
 
 export function getTrustPath(): string {
-	return join(process.env.HOME || process.env.USERPROFILE || "", ".pi", "agent", "gate-trust.json");
+	return join(resolveAgentDir(), "gate-trust.json");
 }
 
 function getLegacyTrustPaths(): string[] {
-	const base = join(process.env.HOME || process.env.USERPROFILE || "", ".pi", "agent");
+	const base = resolveAgentDir();
 	return [join(base, "ops-gate-trust.json"), join(base, "ssh-policy-trust.json")];
 }
 
@@ -44,7 +46,7 @@ function requireString(value: unknown, field: string): string {
 
 async function readTrustFile(path: string): Promise<TrustFile> {
 	await assertSecure(path);
-	const raw = await readFile(path, "utf-8");
+	const raw = await secureReadFile(path);
 	const parsed = JSON.parse(raw) as TrustFile;
 	if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.trustedProjects)) {
 		throw new Error("Invalid trust file schema");

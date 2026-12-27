@@ -1,6 +1,6 @@
 import type { GateConfig } from "../config.ts";
 
-export const BUILTIN_GATE_RULES = `[gate policy]
+export const BUILTIN_PROMPT_RULES = `[gate policy]
 1. Run one command per tool call. No chaining, substitution, subshells, control flow, or heredocs.
 2. Pipes are allowed, but every pipeline segment is still inspected.
 3. Use absolute paths for destructive commands. Never ./ ../ $VAR or bare globs.
@@ -8,9 +8,9 @@ export const BUILTIN_GATE_RULES = `[gate policy]
 5. Never call ssh or scp inside local bash for remote execution.
 6. If a command is rejected, do not retry variants. Stop and report to the user.`;
 
-export function buildOpsRules(config: GateConfig): string | null {
+export function buildPromptRules(config: GateConfig): string | null {
 	if (!config.promptRules.enabled) return null;
 	const custom = config.promptRules.text?.trim();
 	if (custom) return `[gate policy]\n${custom}`;
-	return BUILTIN_GATE_RULES;
+	return BUILTIN_PROMPT_RULES;
 }

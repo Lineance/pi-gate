@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { homedir } from "node:os";
 import { globToRegExp } from "./gate/glob.ts";
+import { resolveAgentDir } from "./paths.ts";
 import type { ChainGuardConfig } from "./gate/chain-guard.ts";
 import type { NestedSection } from "./gate/guards/nested.ts";
 
@@ -114,6 +114,7 @@ export interface ApprovalConfig {
 export interface GateConfig {
 	version: 2;
 	enabled: boolean;
+	profile: GateProfile;
 	tools: { default: ToolPolicy } & Record<string, ToolPolicy>;
 	commandTools: string[];
 	absolutePathTools: string[];
@@ -187,6 +188,8 @@ export const DEFAULT_CONFIG: GateConfig = {
 				":\\(\\)\\s*\\{.*\\};\\s*:",
 				"chmod\\s+(-R\\s+)?777\\s+/(\\s|$)",
 				">\\s*/dev/sd[a-z]",
+				"\\bfind\\b[^|;]*-(exec|execdir|ok|okdir)\\b",
+				"\\bawk\\b.*system\\s*\\(",
 			],
 			confirm: [
 				"systemctl", "service", "iptables", "nft", "ufw", "firewall-cmd",
@@ -200,7 +203,11 @@ export const DEFAULT_CONFIG: GateConfig = {
 		},
 		secrets: {
 			enabled: true,
-			patterns: [".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "*.p12", ".ssh/**", "credentials*"],
+			patterns: [
+				".env*", "*.pem", "*.key", "id_rsa*", "id_ecdsa*", "id_ed25519*", "*.p12", ".ssh/**",
+				"credentials*", ".git-credentials", ".netrc", "/etc/shadow*", "/etc/gshadow*",
+				".gnupg/**", ".aws/**", ".kube/config",
+			],
 			commandArgs: true,
 		},
 		writeScope: { enabled: false, scopes: [] },
@@ -220,7 +227,7 @@ const VALID_LEVELS = new Set<ApprovalLevel>(["once", "session", "project", "auto
 const VALID_RETRY_ACTIONS = new Set(["abort", "halt", "notify"]);
 
 export function globalConfigPath(): string {
-	return join(homedir(), ".pi", "agent", "gate.json");
+	return join(resolveAgentDir(), "gate.json");
 }
 
 export function projectConfigPath(projectRoot: string): string {
@@ -373,9 +380,29 @@ export function applyProfile(config: GateConfig): GateConfig {
 	return config;
 }
 
+const PROFILE_RANK: Record<string, number> = { standard: 0, strict: 1, paranoid: 2 };
+
+/**
+ * H6: the project layer may refine but never WEAKEN the posture — the
+ * effective profile is the strongest one declared across layers.
+ */
+function strongestProfile(candidates: unknown[]): GateProfile {
+	let best: GateProfile = "standard";
+	for (const prof of candidates.map((raw) => (isPlainObject(raw) ? raw.profile : undefined))) {
+		if (prof === undefined || prof === null) continue;
+		if (!(prof in PROFILE_RANK)) {
+			throw new Error(`gate config: profile must be standard|strict|paranoid, got: ${prof}`);
+		}
+		const cand = prof as GateProfile;
+		if (PROFILE_RANK[cand] > (PROFILE_RANK[best] ?? 0)) best = cand;
+	}
+	return best;
+}
+
 export function simulateConfig(globalRaw: unknown, projectRaw: unknown): GateConfig {
 	let config = deepMerge(DEFAULT_CONFIG, globalRaw);
 	if (projectRaw !== null && projectRaw !== undefined) config = deepMerge(config, projectRaw);
+	config.profile = strongestProfile([globalRaw, projectRaw, DEFAULT_CONFIG.profile]);
 	validateConfig(config);
 	config = applyProfile(config);
 	return config;

@@ -45,6 +45,8 @@ export interface GuardContext {
 	audit: (entry: Record<string, unknown>) => Promise<void>;
 	/** Absolute paths of gate-owned files (config/grants/trust/audit). */
 	getProtectedPaths: () => string[];
+	/** Project root for resolving relative write targets. */
+	getProjectRoot: () => string | null;
 }
 
 export interface Guard {

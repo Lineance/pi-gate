@@ -79,9 +79,11 @@ export function chainGuard(command: string, config: ChainGuardConfig = DEFAULT_C
 	walkShellAst(parsed.ast, {
 		onNode(node: any, type: string) {
 			switch (type) {
-				case "Script": {
-					// Statement list: `a; b`, `a\nb`, `a & b`. Pipeline internals count as ONE
-					// statement (governed by the Pipeline rule instead).
+				case "Script":
+				case "CompoundList": {
+					// H3: brace groups ({ a; b; }) are CompoundLists — they execute in the
+					// current shell exactly like `;` chains and must be flagged too.
+					// Pipeline internals count as ONE statement (governed by the Pipeline rule).
 					if (Array.isArray(node?.commands) && node.commands.length > 1) {
 						violations.push({ kind: "multiple_statements", detail: `${node.commands.length} statements` });
 					}

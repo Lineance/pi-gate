@@ -1,5 +1,6 @@
 import type { Guard, GuardContext, GuardTarget, GuardVerdict } from "../registry.ts";
 import { stripHostPrefix } from "../glob.ts";
+import { isAbsolutePathArg } from "../../paths.ts";
 import { HINTS } from "../../reasons.ts";
 import type { PathSection } from "../../config.ts";
 
@@ -22,7 +23,7 @@ function checkOperand(arg: string, config: PathSection, segment: string, violati
 		violations.push({ segment, arg, reason: "unquoted_glob" });
 		return;
 	}
-	if (arg.startsWith("/")) return;
+	if (isAbsolutePathArg(arg)) return;
 	if (config.allowTilde && (arg === "~" || arg.startsWith("~/"))) return;
 	violations.push({ segment, arg, reason: "relative_path" });
 }

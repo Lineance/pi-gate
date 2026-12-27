@@ -36,7 +36,7 @@ import { resolveStorePaths, type StorePaths } from "./policy/store.ts";
 import { getTrustPath } from "./policy/trust.ts";
 import { projectConfigPath } from "./config.ts";
 import { isDirectSshFamilyCommand } from "./shell/analyzers/direct-ssh.ts";
-import { buildOpsRules } from "./prompt/ops-rules.ts";
+import { buildPromptRules } from "./prompt/prompt-rules.ts";
 import { executePolicyChange } from "./tools/gate-policy.ts";
 
 export interface GateExtensionOptions {
@@ -257,7 +257,7 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 		// New user message: retry halt and counter reset here.
 		retryGuard.onUserTurn();
 		if (!gateEnabled || !config.promptRules.enabled) return undefined;
-		const rules = buildOpsRules(config);
+		const rules = buildPromptRules(config);
 		if (!rules) return undefined;
 		return { systemPrompt: `${event.systemPrompt}\n\n${rules}` };
 	});
@@ -367,7 +367,7 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 		// RetryGuard halted: block everything this turn.
 		if (retryGuard.isHalted()) {
 			const reason = retryGuard.haltedReason();
-			await audit({ event: "halted_block", toolName });
+			await audit({ force: true, event: "halted_block", toolName });
 			return { block: true, reason: formatGuardReasons([reason]) };
 		}
 
@@ -378,7 +378,7 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 				block: { guard: "router", title: "Router", violation: `tool "${toolName}" is deny-listed by config`, hint: "This tool is disabled for this project." },
 				flags: {},
 			}), guardCtx);
-			await audit({ event: "deny_routed", toolName });
+			await audit({ force: true, event: "deny_routed", toolName });
 			if (outcome.justHalted) handleJustHalted(ctx);
 			return { block: true, reason: formatGuardReasons([outcome.outcome.block!]) };
 		}
@@ -389,7 +389,7 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 		const { outcome, justHalted } = await retryGuard.wrap(target, () => registry.run(target, guardCtx), guardCtx);
 		if (justHalted) handleJustHalted(ctx);
 		if (outcome.block) {
-			await audit({ event: "guard_block", toolName, reason: formatGuardReasons(outcome.blocks) });
+			await audit({ force: true, event: "guard_block", toolName, reason: formatGuardReasons(outcome.blocks) });
 			return { block: true, reason: formatGuardReasons(outcome.blocks) };
 		}
 		if (routing.policy === "allow") return undefined; // fully guarded, no approval
@@ -428,7 +428,7 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 			});
 
 			if (!result.allowed) {
-				await audit({ event: "approval_block", toolName, commandPreview: buildCommandPreview(target.command), reason: result.blockReason });
+				await audit({ force: true, event: "approval_block", toolName, commandPreview: buildCommandPreview(target.command), reason: result.blockReason });
 				return { block: true, reason: result.blockReason ?? "gate: blocked." };
 			}
 			if (outcome.flags.downgraded) downgradeMemo.add(`${toolName}:${target.command}`);
@@ -446,7 +446,7 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 			forcePrompt: outcome.flags.forcePrompt,
 		});
 		if (!result.allowed) {
-			await audit({ event: "approval_block", toolName, reason: result.blockReason });
+			await audit({ force: true, event: "approval_block", toolName, reason: result.blockReason });
 			return { block: true, reason: result.blockReason ?? "gate: blocked." };
 		}
 		await audit({ event: "executed", toolName, decision: result.decision, scope: result.scope, level: result.level });
