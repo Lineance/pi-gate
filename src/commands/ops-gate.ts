@@ -10,6 +10,7 @@ export interface OpsGateCommandState {
 	setEnabled: (on: boolean) => void;
 	reload: () => Promise<void>;
 	getPaths: () => StorePaths | null;
+	getGlobalConfigFile: () => string;
 	revokeSessionByPrefix: (prefix: string) => { ok: boolean; message: string };
 	clearSession: () => void;
 	sessionSize: () => number;
@@ -69,7 +70,10 @@ async function showStatus(ctx: ExtensionCommandContext, state: OpsGateCommandSta
 	lines.push(`Health: ${health.healthy ? "OK" : `FAIL-CLOSED (${health.detail})`}`);
 	lines.push(`Retry: ${retry.consecutiveBlocks} consecutive blocks${retry.halted ? " — HALTED" : ""}`);
 	lines.push(`Session grants: ${state.sessionSize()}`);
-	if (paths) lines.push(`Grants: ${paths.globalPath}\n        ${paths.projectPath}`);
+	if (paths) {
+		lines.push(`Config (global layer): ${state.getGlobalConfigFile()}`);
+		lines.push(`Grants: ${paths.globalPath}\n        ${paths.projectPath}`);
+	}
 
 	lines.push("");
 	lines.push("Tool routing (allow | gate | deny):");

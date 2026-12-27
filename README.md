@@ -96,6 +96,18 @@ Dependency: `bash-parser` (pure JS). Target platform: Linux.
 
 Unknown `guards.*` sections are surfaced in the status panel (forward-compatible, non-fatal). The agent can propose config changes via the `ops_gate_policy` tool: validate → merged preview → explicit user confirm → write + hot reload + audit. Manual config edits are picked up lazily via mtime on the next tool call.
 
+## CLI flag: custom config directory
+
+```bash
+pi --ops-gate-config ~/ops-profiles/prod
+```
+
+Points at a directory containing `ops-gate.json`; that file **replaces the global config layer** for the session (defaults remain the base, the project `.pi/ops-gate.json` still merges on top). Useful for per-environment profiles: `readonly-prod/`, `audit-strict/`, …
+
+- Missing file in the flag directory → startup meltdown (fail-closed), status bar shows the reason.
+- Hot reload and mtime detection track the flag file instead of the default global path.
+- `/ops-gate` panel shows the active global-layer file under "Config (global layer)".
+
 ## Commands
 
 ```

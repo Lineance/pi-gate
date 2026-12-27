@@ -121,3 +121,18 @@ test("paths exported", () => {
 	assert.ok(globalConfigPath().includes("ops-gate.json"));
 	assert.ok(projectConfigPath("/x").includes(".pi"));
 });
+
+test("loadOpsGateConfig globalPath override replaces the global layer", async () => {
+	const dir = makeSandbox();
+	// default global config would enable bash gate; override dir disables the gate entirely
+	writeFileSync(join(dir, ".pi", "agent", "ops-gate.json"), JSON.stringify({ tools: { bash: "gate" } }));
+	const profileDir = join(dir, "profile");
+	mkdirSync(profileDir, { recursive: true });
+	writeFileSync(join(profileDir, "ops-gate.json"), JSON.stringify({ enabled: false, tools: { bash: "allow" } }));
+	await withEnv(dir, async () => {
+		const loaded = await loadOpsGateConfig(join(dir, "proj"), { globalPath: join(profileDir, "ops-gate.json") });
+		assert.equal(loaded.config.enabled, false);          // override layer wins
+		assert.equal(loaded.config.tools.bash, "allow");     // override wins over default global
+		assert.equal(loaded.sources.global, join(profileDir, "ops-gate.json"));
+	});
+});

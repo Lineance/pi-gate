@@ -48,7 +48,12 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 	let gateEnabled = true;
 	let guardHealthy = true;
 	let healthDetail = "not initialized";
+	/** Global-layer config file; replaced by --ops-gate-config <dir> when given. */
+	let activeGlobalPath: string | null = null;
 	const downgradeMemo = new Set<string>();
+
+	const expandTilde = (p: string): string =>
+		p.startsWith("~") ? join(process.env.HOME || process.env.USERPROFILE || "", p.slice(1)) : p;
 
 	async function appendAuditLine(line: string) {
 		await mkdir(dirname(auditPath), { recursive: true, mode: 0o700 });
@@ -126,9 +131,12 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 	// --- mtime lazy reload: manual edits to config files are picked up ---
 	let globalMtime = 0;
 	let projectMtime = 0;
+	function activeGlobalFile(): string {
+		return activeGlobalPath ?? globalConfigPath();
+	}
 	function snapshotMtimes(): void {
 		try {
-			globalMtime = existsSync(globalConfigPath()) ? statSync(globalConfigPath()).mtimeMs : 0;
+			globalMtime = existsSync(activeGlobalFile()) ? statSync(activeGlobalFile()).mtimeMs : 0;
 		} catch {
 			globalMtime = 0;
 		}
@@ -145,7 +153,7 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 		let g = 0;
 		let p = 0;
 		try {
-			g = existsSync(globalConfigPath()) ? statSync(globalConfigPath()).mtimeMs : 0;
+			g = existsSync(activeGlobalFile()) ? statSync(activeGlobalFile()).mtimeMs : 0;
 		} catch {}
 		try {
 			const pf = projectConfigPath(paths.projectRoot);
@@ -182,6 +190,14 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 		},
 		sessionSize: () => approvalGate.sessionSize(),
 		retryState: () => ({ ...retryGuard.state }),
+		getGlobalConfigFile: () => activeGlobalFile(),
+	});
+
+	// --- CLI flag: --ops-gate-config <dir> replaces the global config layer ---
+	pi.registerFlag("ops-gate-config", {
+		description: "Directory containing ops-gate.json; replaces the global config layer for this session",
+		type: "string",
+		default: "",
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
@@ -189,6 +205,13 @@ export default async function opsGateExtension(pi: ExtensionAPI, options?: OpsGa
 		downgradeMemo.clear();
 		retryGuard.reset();
 		try {
+			const flagDir = String((pi as any).getFlag?.("ops-gate-config") ?? "").trim();
+			if (flagDir) {
+				activeGlobalPath = join(expandTilde(flagDir), "ops-gate.json");
+				if (!existsSync(activeGlobalPath)) {
+					throw new Error(`--ops-gate-config: no ops-gate.json in ${expandTilde(flagDir)}`);
+				}
+			}
 			paths = resolveStorePaths(ctx.cwd);
 			await reloadFromDisk();
 			initAnalysisLog(dirname(paths.globalPath));

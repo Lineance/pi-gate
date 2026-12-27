@@ -312,9 +312,14 @@ export function simulateConfig(globalRaw: unknown, projectRaw: unknown): OpsGate
 	return config;
 }
 
+export interface LoadOptions {
+	/** Replace the global config layer with this exact file path. */
+	globalPath?: string;
+}
+
 /** Load and merge global + project config. Throws on validation failure (fail-closed at startup). */
-export async function loadOpsGateConfig(projectRoot: string | null): Promise<LoadedConfig> {
-	const gPath = globalConfigPath();
+export async function loadOpsGateConfig(projectRoot: string | null, options?: LoadOptions): Promise<LoadedConfig> {
+	const gPath = options?.globalPath ?? globalConfigPath();
 	const pPath = projectRoot ? projectConfigPath(projectRoot) : null;
 	const globalRaw = await readConfigFile(gPath);
 	const projectRaw = pPath ? await readConfigFile(pPath) : null;
