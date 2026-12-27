@@ -92,9 +92,15 @@ test("C2: relative sed -i blocks", () => {
 	assert.equal(v.action, "block");
 });
 
-test("C2: backslash-separated candidate resolves", () => {
+test("C2: backslash-separated candidate resolves (win32; on POSIX it is an ordinary filename)", () => {
 	const v = selfConfig.check({ kind: "tool", toolName: "write", input: { path: "D:\\srv\\proj\\.pi\\gate.json" } }, fullCtx()) as any;
-	assert.equal(v.action, "block");
+	if (process.platform === "win32") {
+		assert.equal(v.action, "block");
+	} else {
+		// POSIX: backslashes are legal filename characters — this is a
+		// different file from the protected POSIX path, so passing is correct.
+		assert.equal(v.action, "pass");
+	}
 });
 
 test("C2: find -exec on protected path blocks via deny pattern (danger)", () => {
