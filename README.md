@@ -109,26 +109,27 @@ A rulebook is a versioned allowlist rule package that **carries its own fixture 
 
 ## The /gate panel: one page for every session switch
 
-`/gate` (or `/gate guards`) opens a single interactive panel — select an entry to apply it, the page re-renders live, Close/Esc exits:
+`/gate` (or `/gate guards`) opens a single compact panel — pick a row to act, the page re-renders live, Esc/close exits. Rows pack several items: a tool row cycles every tool on it (`allow→gate→deny`), a guard row flips every ●/○ guard on it:
 
 ```
-gate ON · posture standard · grants 2 · retry 0
+gate ● · standard · grants 2 · blocks 0
+pick a row: tools cycle · guards flip · esc close
 
-gate: ON → turn OFF (pass-through)
-posture: standard → strict
-tool bash: gate → deny
-tool ssh_bash: gate → deny
-tool (default): allow → gate
-✓ guard chain: on → off
-○ guard allowlist: off → on
-✓ guard retry: on → off
-reload config
-clear session grants (2)
+● ON → ○ OFF
+posture standard → strict
+bash=gate ssh_bash=gate
+ssh_write=gate ssh_edit=gate write=gate edit=gate
+default=allow
+●chain ●nested ○allowlist ●ssh
+●path ●danger ●secrets ○writeScope
+●interactive ●git ●selfConfig ●retry
+reload
+clear grants
 close
 ```
 
-- **Tools** cycle `allow → gate → deny` individually (session scope).
-- **Guards** toggle on/off individually, including the `retry` circuit breaker; disabling hard guards (`secrets`, `selfConfig`) is session-scoped and audited.
+- **Tools** cycle `allow → gate → deny` per row (session scope).
+- **Guards** flip ●on/○off per row, including the `retry` circuit breaker; disabling hard guards (`secrets`, `selfConfig`) is session-scoped and audited.
 - **Posture** cycles standard → strict → paranoid.
 - Session toggles **survive** `/gate reload` and mtime hot reloads; they reset on a new session. Persist permanently via `gate_policy`.
 - The footer status follows every change (`gate: active` / `gate: off` / `gate: FAIL-CLOSED`).

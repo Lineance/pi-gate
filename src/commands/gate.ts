@@ -18,10 +18,17 @@ export interface GateCommandState {
 	retryState: () => { consecutiveBlocks: number; halted: boolean };
 }
 
-const GUARD_KEYS = [
-	"chain", "nested", "allowlist", "ssh", "path", "danger",
-	"secrets", "writeScope", "interactive", "git", "selfConfig",
-] as const;
+/** Packed rows: selecting a row acts on every item on it. */
+const TOOL_ROWS: string[][] = [
+	["bash", "ssh_bash"],
+	["ssh_write", "ssh_edit", "write", "edit"],
+	["default"],
+];
+const GUARD_ROWS: string[][] = [
+	["chain", "nested", "allowlist", "ssh"],
+	["path", "danger", "secrets", "writeScope"],
+	["interactive", "git", "selfConfig", "retry"],
+];
 
 const POSTURES: GateProfile[] = ["standard", "strict", "paranoid"];
 const TOOL_CYCLE: ToolPolicy[] = ["allow", "gate", "deny"];
@@ -29,10 +36,9 @@ const TOOL_CYCLE: ToolPolicy[] = ["allow", "gate", "deny"];
 const nextPolicy = (p: ToolPolicy): ToolPolicy => TOOL_CYCLE[(TOOL_CYCLE.indexOf(p) + 1) % TOOL_CYCLE.length];
 
 /**
- * /gate — one interactive panel: master switch, posture, per-tool routing
- * (allow→gate→deny cycle), per-guard toggles, reload, grant reset. Every
- * change is session scope (persist via gate_policy) and refreshes the
- * footer status. Selecting Close (or Esc) exits.
+ * /gate — one compact panel. Rows pack several items; selecting a row cycles
+ * every tool on it (allow→gate→deny) or flips every guard on it (●on ○off).
+ * Session scope; footer status follows; Close/Esc exits.
  */
 async function controlPanel(ctx: ExtensionCommandContext, state: GateCommandState): Promise<void> {
 	if (!ctx.hasUI) {
@@ -43,56 +49,53 @@ async function controlPanel(ctx: ExtensionCommandContext, state: GateCommandStat
 		const config = state.getSessionConfig();
 		const health = state.getHealth();
 		const retry = state.retryState();
+		const dot = (on: boolean): string => (on ? "●" : "○");
+		const guardOn = (key: string): boolean =>
+			key === "retry" ? config.retryGuard.enabled : (config.guards as Record<string, { enabled?: boolean }>)[key]?.enabled !== false;
 
-		const headerLines = [
-			`gate ${state.isEnabled() ? "ON" : "OFF"} · posture ${config.profile} · grants ${state.sessionSize()} · retry ${retry.consecutiveBlocks}${retry.halted ? " — HALTED" : ""}`,
+		const header = [
+			`gate ${dot(state.isEnabled())} · ${config.profile} · grants ${state.sessionSize()} · blocks ${retry.consecutiveBlocks}${retry.halted ? " HALTED" : ""}`,
 			...(health.healthy ? [] : [`FAIL-CLOSED: ${health.detail}`]),
-		];
+			"pick a row: tools cycle · guards flip · esc close",
+		].join("\n");
 
 		const options: string[] = [];
 		const actions: Array<() => void | Promise<void>> = [];
 
-		options.push(state.isEnabled() ? "gate: ON → turn OFF (pass-through)" : "gate: OFF → turn ON");
+		options.push(state.isEnabled() ? "● ON → ○ OFF" : "○ OFF → ● ON");
 		actions.push(() => state.setEnabled(!state.isEnabled()));
 
 		const postureNext = POSTURES[(POSTURES.indexOf(config.profile) + 1) % POSTURES.length];
-		options.push(`posture: ${config.profile} → ${postureNext}`);
+		options.push(`posture ${config.profile} → ${postureNext}`);
 		actions.push(() => state.setProfile(postureNext));
 
-		const tools = Object.entries(config.tools).sort(([a], [b]) =>
-			a === "default" ? -1 : b === "default" ? 1 : a.localeCompare(b),
-		);
-		for (const [tool, policy] of tools) {
-			const next = nextPolicy(policy);
-			options.push(`tool ${tool === "default" ? "(default)" : tool}: ${policy} → ${next}`);
+		for (const row of TOOL_ROWS) {
+			options.push(row.map((t) => `${t}=${config.tools[t] ?? "allow"}`).join(" "));
 			actions.push(() => {
-				const result = state.setToolPolicy(tool, next);
-				if (!result.ok) ctx.ui.notify(result.message, "warning");
+				for (const tool of row) {
+					const result = state.setToolPolicy(tool, nextPolicy(config.tools[tool] ?? "allow"));
+					if (!result.ok) ctx.ui.notify(result.message, "warning");
+				}
 			});
 		}
 
-		for (const key of GUARD_KEYS) {
-			const on = (config.guards as Record<string, { enabled?: boolean }>)[key]?.enabled !== false;
-			options.push(`${on ? "✓" : "○"} guard ${key}: ${on ? "on → off" : "off → on"}`);
+		for (const row of GUARD_ROWS) {
+			options.push(row.map((k) => `${dot(guardOn(k))}${k}`).join(" "));
 			actions.push(() => {
-				const result = state.toggleGuard(key, !on);
-				if (!result.ok) ctx.ui.notify(result.message, "warning");
+				for (const key of row) {
+					const result = state.toggleGuard(key, !guardOn(key));
+					if (!result.ok) ctx.ui.notify(result.message, "warning");
+				}
 			});
 		}
-		const retryOn = config.retryGuard.enabled;
-		options.push(`${retryOn ? "✓" : "○"} guard retry: ${retryOn ? "on → off" : "off → on"}`);
-		actions.push(() => {
-			const result = state.toggleGuard("retry", !retryOn);
-			if (!result.ok) ctx.ui.notify(result.message, "warning");
-		});
 
-		options.push("reload config");
+		options.push("reload");
 		actions.push(async () => {
 			await state.reload();
-			ctx.ui.notify("gate: config reloaded (session toggles kept)", "info");
+			ctx.ui.notify("gate: config reloaded (toggles kept)", "info");
 		});
 
-		options.push(`clear session grants (${state.sessionSize()})`);
+		options.push(`clear grants`);
 		actions.push(() => {
 			state.clearSession();
 			ctx.ui.notify("gate: session grants cleared", "info");
@@ -101,7 +104,7 @@ async function controlPanel(ctx: ExtensionCommandContext, state: GateCommandStat
 		options.push("close");
 		actions.push(() => {});
 
-		const pick = await ctx.ui.select(headerLines.join("\n"), options);
+		const pick = await ctx.ui.select(header, options);
 		if (pick === undefined || pick === "close") return;
 		const idx = options.indexOf(pick);
 		if (idx >= 0) await actions[idx]();

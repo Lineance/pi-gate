@@ -92,31 +92,40 @@ test("/gate reload reloads and refreshes the footer", async () => {
 	assert.equal(h.calls.refreshStatus, 1);
 });
 
-test("panel: tool option cycles the policy, stays open, refreshes status", async () => {
+test("panel: tool row cycles every tool on the row, stays open, refreshes status", async () => {
 	const h = makeHarness();
-	h.picks.push((o) => o.startsWith("tool bash:")); // default bash=gate → deny
+	h.picks.push((o) => o.startsWith("bash=")); // row: bash=gate ssh_bash=gate → both cycle to deny
 	h.picks.push((o) => o === "close");
 	await h.run("");
-	assert.deepEqual(h.calls.toolPolicies, [{ tool: "bash", policy: "deny" }]);
+	assert.deepEqual(h.calls.toolPolicies, [
+		{ tool: "bash", policy: "deny" },
+		{ tool: "ssh_bash", policy: "deny" },
+	]);
 	assert.equal(h.calls.refreshStatus, 1);
 });
 
-test("panel: guard options toggle on/off via toggleGuard (incl. retry)", async () => {
+test("panel: guard row flips every guard on the row (incl. retry)", async () => {
 	const h = makeHarness();
-	h.picks.push((o) => o.includes("guard chain:"));
-	h.picks.push((o) => o.includes("guard retry:"));
+	h.picks.push((o) => o.includes("chain")); // row ●chain ●nested ○allowlist ●ssh → all flip
+	h.picks.push((o) => o.includes("retry")); // row ●interactive ●git ●selfConfig ●retry → all flip
 	h.picks.push((o) => o === "close");
 	await h.run("");
 	assert.deepEqual(h.calls.guardToggles, [
 		{ id: "chain", on: false },
+		{ id: "nested", on: false },
+		{ id: "allowlist", on: true },
+		{ id: "ssh", on: false },
+		{ id: "interactive", on: false },
+		{ id: "git", on: false },
+		{ id: "selfConfig", on: false },
 		{ id: "retry", on: false },
 	]);
 });
 
 test("panel: master switch and posture cycle from one page", async () => {
 	const h = makeHarness();
-	h.picks.push((o) => o.startsWith("gate: ON"));
-	h.picks.push((o) => o.startsWith("posture:"));
+	h.picks.push((o) => o.startsWith("● ON"));
+	h.picks.push((o) => o.startsWith("posture"));
 	h.picks.push((o) => o === "close");
 	await h.run("");
 	assert.equal(h.calls.enabled, false);
