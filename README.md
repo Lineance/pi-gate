@@ -105,31 +105,33 @@ A rulebook is a versioned allowlist rule package that **carries its own fixture 
 
 - `subs` matches the FIRST token after the head — a subcommand (`logs`) or a primary flag (`-h`).
 - Rulebook rules are appended to the allowlist; the scope layer stays approval-bound.
-- Fixture mismatch → the rulebook is rejected and the session melts down (fail-closed). SHA-256 of every loaded book shows in `/gate guards` and the audit log.
+- Fixture mismatch → the rulebook is rejected and the session melts down (fail-closed). SHA-256 of every loaded book lands in the audit log.
 
-## The /gate guards page: per-guard switches + posture presets
+## The /gate panel: one page for every session switch
 
-`/gate guards` opens an interactive TUI page:
+`/gate` (or `/gate guards`) opens a single interactive panel — select an entry to apply it, the page re-renders live, Close/Esc exits:
 
 ```
-Gate guards — session toggles (reload resets to config; persist via gate_policy)
-Rulebooks loaded: kubectl-readonly(2r)
-  [x] chain — single command per call · mode=block
-  [x] nested — unwrap / deny hidden payloads · mode=analyze
-  [ ] allowlist — strict scope layer · 2 rules
-  ...
-  [x] selfConfig — gate files write-protected (hard)
-Effective profile: standard
+gate ON · posture standard · grants 2 · retry 0
 
-[Toggle a guard…]  [Preset: Daily]  [Preset: Ops]  [Preset: Paranoid]
+gate: ON → turn OFF (pass-through)
+posture: standard → strict
+tool bash: gate → deny
+tool ssh_bash: gate → deny
+tool (default): allow → gate
+✓ guard chain: on → off
+○ guard allowlist: off → on
+✓ guard retry: on → off
+reload config
+clear session grants (2)
+close
 ```
 
-- **Toggle any guard** individually, session-scoped (reload resets; persist via `gate_policy`).
-- **One-click postures**:
-  - `Daily` — standard profile, cc-safety-net-like everyday use
-  - `Ops` — strict profile + allowlist on (only if a rulebook provides rules; otherwise warns)
-  - `Paranoid` — paranoid profile
-- `retry`/`selfConfig` hard guards show as toggles too; disabling them is session-scoped and audited.
+- **Tools** cycle `allow → gate → deny` individually (session scope).
+- **Guards** toggle on/off individually, including the `retry` circuit breaker; disabling hard guards (`secrets`, `selfConfig`) is session-scoped and audited.
+- **Posture** cycles standard → strict → paranoid.
+- Session toggles **survive** `/gate reload` and mtime hot reloads; they reset on a new session. Persist permanently via `gate_policy`.
+- The footer status follows every change (`gate: active` / `gate: off` / `gate: FAIL-CLOSED`).
 
 ## Prompt rules are bound to guard state
 
@@ -234,14 +236,13 @@ Points at a directory containing `gate.json`; that file **replaces the global co
 
 - Missing file in the flag directory → startup meltdown (fail-closed), status bar shows the reason.
 - Hot reload and mtime detection track the flag file instead of the default global path.
-- `/gate` panel shows the active global-layer file under "Config (global layer)".
 
 ## Commands
 
 ```
-/gate                 status: switch / health / retry / routing+levels / guards / grants
+/gate                 interactive panel: master switch, posture, per-tool routing, guard toggles, grants
 /gate on | off        runtime master switch
-/gate reload          hot reload
+/gate reload          hot reload (session toggles kept)
 /gate revoke <prefix> revoke a session grant by fingerprint prefix
 /gate clear-session   clear all session grants
 ```

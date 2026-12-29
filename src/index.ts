@@ -14,6 +14,7 @@ import {
 	type AllowlistRule,
 	type GateConfig,
 	type GateProfile,
+	type ToolPolicy,
 } from "./config.ts";
 import { assertRulebook, runRulebookFixtureTests, rulebookSha256, type Rulebook } from "./policy/rulebook.ts";
 import { composePromptRules } from "./prompt/prompt-rules.ts";
@@ -65,13 +66,21 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 	// --- session-scoped runtime state (never persisted; /gate guards edits these) ---
 	let sessionProfileOverride: GateProfile | null = null;
 	let sessionGuardOverrides: Record<string, Record<string, unknown>> = {};
+	let sessionToolOverrides: Record<string, ToolPolicy> = {};
 	let rulebookRules: AllowlistRule[] = [];
 	let loadedRulebooks: Array<{ name: string; file: string; sha: string; rules: number }> = [];
 	let sessionConfig: GateConfig = DEFAULT_CONFIG;
 
 	/** Rebuild the session-effective config from disk config + runtime toggles + rulebooks. */
 	function rebuildSessionConfig(): void {
-		let merged = deepMerge(config, { guards: sessionGuardOverrides } as any);
+		let merged = deepMerge(config, {
+			guards: sessionGuardOverrides,
+			tools: sessionToolOverrides,
+		} as any);
+		const retryOverride = (sessionGuardOverrides.retry as { enabled?: unknown } | undefined)?.enabled;
+		if (typeof retryOverride === "boolean") {
+			merged = deepMerge(merged, { retryGuard: { enabled: retryOverride } } as any);
+		}
 		if (rulebookRules.length > 0) {
 			merged = deepMerge(merged, {
 				guards: { allowlist: { allow: [...config.guards.allowlist.allow, ...rulebookRules] } },
@@ -171,6 +180,25 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 		const loaded = await loadGateConfig(root);
 		config = loaded.config;
 		gateEnabled = config.enabled;
+		rebuildSessionConfig();
+	}
+
+	interface StatusUi {
+		setStatus(key: string, text: string | undefined): void;
+		theme: { fg(token: string, text: string): string };
+	}
+
+	/** Footer item mirrors the live state: healthy+on / off / FAIL-CLOSED. */
+	function refreshGateStatus(ui: StatusUi): void {
+		if (!guardHealthy) {
+			ui.setStatus("gate", ui.theme.fg("error", "gate: FAIL-CLOSED"));
+			return;
+		}
+		if (!gateEnabled) {
+			ui.setStatus("gate", ui.theme.fg("dim", "gate: off"));
+			return;
+		}
+		ui.setStatus("gate", ui.theme.fg("accent", "gate: active"));
 	}
 
 	// --- mtime lazy reload: manual edits to config files are picked up ---
@@ -193,8 +221,8 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 		}
 	}
 
-	async function maybeReload(): Promise<void> {
-		if (!paths) return;
+	async function maybeReload(): Promise<boolean> {
+		if (!paths) return false;
 		let g = 0;
 		let p = 0;
 		try {
@@ -208,16 +236,19 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 			try {
 				await reloadFromDisk();
 				snapshotMtimes();
+				return true;
 			} catch {
 				// reload failure keeps the last good config; startup self-check covers the rest
+				return false;
 			}
 		}
+		return false;
 	}
 
 	registerGateCommand(pi, {
-		getConfig: () => config,
 		getHealth: () => ({ healthy: guardHealthy, detail: healthDetail }),
 		isEnabled: () => gateEnabled,
+		refreshStatus: (ui) => refreshGateStatus(ui),
 		setEnabled: (on: boolean) => {
 			gateEnabled = on;
 			retryGuard.reset();
@@ -244,6 +275,16 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 				rebuildSessionConfig();
 				audit({ event: "guard_toggled", guard: id, enabled: on }, true).catch(() => {});
 				return { ok: true, message: `${id} ${on ? "enabled" : "disabled"} (session scope)` };
+			} catch (e) {
+				return { ok: false, message: e instanceof Error ? e.message : String(e) };
+			}
+		},
+		setToolPolicy: (tool: string, policy: ToolPolicy) => {
+			sessionToolOverrides[tool] = policy;
+			try {
+				rebuildSessionConfig();
+				audit({ event: "tool_policy_set", tool, policy }, true).catch(() => {});
+				return { ok: true, message: `${tool} → ${policy} (session scope)` };
 			} catch (e) {
 				return { ok: false, message: e instanceof Error ? e.message : String(e) };
 			}
@@ -285,11 +326,11 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 			snapshotMtimes();
 			guardHealthy = true;
 			healthDetail = "ok";
-			ctx.ui.setStatus("gate", ctx.ui.theme.fg("accent", "gate: active"));
+			refreshGateStatus(ctx.ui);
 		} catch (e) {
 			guardHealthy = false;
 			healthDetail = e instanceof Error ? e.message : String(e);
-			ctx.ui.setStatus("gate", ctx.ui.theme.fg("error", "gate: FAIL-CLOSED"));
+			refreshGateStatus(ctx.ui);
 			ctx.ui.notify(`gate startup failed: ${healthDetail}`, "error");
 		}
 	});
@@ -396,14 +437,21 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 
 		// Emergency fail-closed: command tools + gate/deny tools blocked; allow (read-only) pass.
 		if (!guardHealthy) {
-			const routing = routeTool(toolName, config.tools);
+			const routing = routeTool(toolName, sessionConfig.tools);
 			if (config.commandTools.includes(toolName) || routing.policy !== "allow") {
 				return { block: true, reason: `gate FAIL-CLOSED: ${healthDetail}` };
 			}
 			return undefined;
 		}
 
-		await maybeReload();
+		await maybeReload().then((reloaded) => {
+			if (!reloaded) return;
+			try {
+				if (ctx.hasUI) refreshGateStatus(ctx.ui);
+			} catch {
+				// status refresh is best-effort; never break the tool pipeline
+			}
+		});
 
 		// RetryGuard halted: block everything this turn.
 		if (retryGuard.isHalted()) {
@@ -413,7 +461,7 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 		}
 
 		// Route
-		const routing = routeTool(toolName, config.tools);
+		const routing = routeTool(toolName, sessionConfig.tools);
 		if (routing.policy === "deny") {
 			const outcome = await retryGuard.wrap({ kind: "tool", toolName, input }, async () => ({
 				block: { guard: "router", title: "Router", violation: `tool "${toolName}" is deny-listed by config`, hint: "This tool is disabled for this project." },
