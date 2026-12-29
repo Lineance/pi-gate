@@ -111,6 +111,11 @@ export interface ApprovalConfig {
 	levels: { default: ApprovalLevel } & Record<string, ApprovalLevel>;
 }
 
+export interface ApprovalUiSection {
+	/** Syntax-highlight the command in approval prompts (pi theme-aware ANSI). Turn off for RPC clients that don't render ANSI. */
+	highlight: boolean;
+}
+
 export interface GateConfig {
 	version: 2;
 	enabled: boolean;
@@ -121,6 +126,7 @@ export interface GateConfig {
 	guards: GuardsConfig;
 	retryGuard: RetryGuardConfig;
 	approval: ApprovalConfig;
+	approvalUi: ApprovalUiSection;
 	/** Prompt injection bound to guard state: composed per enabled guard. mode "off" = never inject. */
 	promptRules: { mode: "auto" | "off"; text?: string };
 	audit: { enabled: boolean };
@@ -220,6 +226,7 @@ export const DEFAULT_CONFIG: GateConfig = {
 	rulebooks: [],
 	retryGuard: { enabled: true, maxConsecutiveBlocks: 3, action: "abort" },
 	approval: { levels: { default: "session" } },
+	approvalUi: { highlight: true },
 	promptRules: { mode: "auto" },
 	audit: { enabled: true },
 };
@@ -327,6 +334,10 @@ export function validateConfig(config: GateConfig): void {
 		if (!VALID_LEVELS.has(level as ApprovalLevel)) {
 			throw new Error(`gate config: approval.levels."${tool}" must be once|session|project|auto, got: ${level}`);
 		}
+	}
+
+	if (typeof config.approvalUi.highlight !== "boolean") {
+		throw new Error(`gate config: approvalUi.highlight must be boolean, got: ${config.approvalUi.highlight}`);
 	}
 
 	if (config.promptRules.mode !== undefined && !["auto", "off"].includes(config.promptRules.mode)) {

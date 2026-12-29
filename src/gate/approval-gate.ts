@@ -142,6 +142,7 @@ export function createApprovalGate(deps: ApprovalGateDeps) {
 			patterns: req.patterns ?? [],
 			reusableUnsafe: req.reusableUnsafe,
 			level,
+			highlight: config.approvalUi.highlight,
 		});
 
 		if (decision === "deny") {

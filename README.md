@@ -72,6 +72,8 @@ Fewer round trips = fewer RetryGuard false trips.
 
 Levels cap **new** grants only; existing grants still auto-allow. `forcePrompt` (danger confirm) bypasses all grants. `reusableUnsafe` commands (chained-downgraded, uncertain, relative paths, redirects, ssh payloads) are always capped to Once/Deny.
 
+Approval prompts syntax-highlight the command with pi's bundled highlighter (theme-aware ANSI, same coloring as chat code blocks). Disable for RPC clients that don't render ANSI: `"approvalUi": { "highlight": false }`.
+
 ## Rulebooks: project rule packages with self-tests
 
 A rulebook is a versioned allowlist rule package that **carries its own fixture corpus** — when loaded, every fixture runs through the real chain+allowlist semantics, and ANY mismatch rejects the whole book at startup (fail-closed, cc-safety-net-style).
@@ -212,6 +214,7 @@ Dependency: `bash-parser` (pure JS). Requires Node ≥ 22.
   },
   "retryGuard": { "enabled": true, "maxConsecutiveBlocks": 3, "action": "abort" },
   "approval":   { "levels": { "default": "session", "bash": "once", "ssh_bash": "project" } },
+  "approvalUi": { "highlight": true },   // syntax-highlight the command in approval prompts
   "promptRules":{ "enabled": false, "text": null },   // OFF by default: never touches the system prompt
   "audit":      { "enabled": true }
 }
@@ -263,7 +266,7 @@ Drop the legacy paths in v3 once every deployment has migrated.
 npm test    # node --experimental-strip-types --test tests/*.test.ts
 ```
 
-158 tests: chain AST matrix (quotes/escapes/background/heredoc/here-strings/pipes/brace groups), allowlist rule semantics, nested unwrap + interpreter denial, ssh two-channel + registration-state detection, path (incl. `host:` stripping and drive letters), danger/smuggling/indirect channels, secrets, writeScope, interactive, git flag clusters + global options, self-config protection (relative/dir/traversal), RetryGuard state machine, GuardRegistry parallel aggregation (order/crash/flags), config v2 merge + profile precedence + validation, store/trust rename migration, redaction counterexamples, reason formatting, approval levels.
+164 tests: chain AST matrix (quotes/escapes/background/heredoc/here-strings/pipes/brace groups), allowlist rule semantics, nested unwrap + interpreter denial, ssh two-channel + registration-state detection, path (incl. `host:` stripping and drive letters), danger/smuggling/indirect channels, secrets, writeScope, interactive, git flag clusters + global options, self-config protection (relative/dir/traversal), RetryGuard state machine, GuardRegistry parallel aggregation (order/crash/flags), config v2 merge + profile precedence + validation, store/trust rename migration, redaction counterexamples, reason formatting, approval levels.
 
 ## Lineage
 
