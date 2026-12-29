@@ -51,12 +51,12 @@ test("resolveLevel: auto falls back to session without allowlist", () => {
 });
 
 test("optionsForLevel caps prompt options", () => {
-	assert.deepEqual(optionsForLevel("once", false), ["1. Allow Once", "4. Deny"]);
-	assert.deepEqual(optionsForLevel("session", false), ["1. Allow Once", "2. Allow for this session", "4. Deny"]);
-	assert.deepEqual(optionsForLevel("project", false), ["1. Allow Once", "2. Allow for this session", "3. Allow for this Project", "4. Deny"]);
-	assert.deepEqual(optionsForLevel("auto", false), ["1. Allow Once", "2. Allow for this session", "4. Deny"]);
+	assert.deepEqual(optionsForLevel("once", false), ["Allow Once", "Deny — explain what's wrong", "Deny"]);
+	assert.deepEqual(optionsForLevel("session", false), ["Allow Once", "Allow for this session", "Deny — explain what's wrong", "Deny"]);
+	assert.deepEqual(optionsForLevel("project", false), ["Allow Once", "Allow for this session", "Allow for this Project", "Deny — explain what's wrong", "Deny"]);
+	assert.deepEqual(optionsForLevel("auto", false), ["Allow Once", "Allow for this session", "Deny — explain what's wrong", "Deny"]);
 });
 
 test("optionsForLevel: reusableUnsafe caps everything to Once/Deny", () => {
-	assert.deepEqual(optionsForLevel("project", true), ["1. Allow Once", "4. Deny"]);
+	assert.deepEqual(optionsForLevel("project", true), ["Allow Once", "Deny — explain what's wrong", "Deny"]);
 });

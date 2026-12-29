@@ -142,7 +142,7 @@ test("H2: plus refspec is force", () => {
 // ---------- H1/H4 sanity ----------
 
 test("H4: ssh domain target is reusableUnsafe (approval-ui capped)", () => {
-	assert.deepEqual(optionsForLevel("session", true), ["1. Allow Once", "4. Deny"]);
+	assert.deepEqual(optionsForLevel("session", true), ["Allow Once", "Deny — explain what's wrong", "Deny"]);
 });
 
 // ---------- M1: redact counterexamples ----------

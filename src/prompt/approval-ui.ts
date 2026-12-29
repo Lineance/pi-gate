@@ -3,6 +3,12 @@ import type { ApprovalLevel } from "../config.ts";
 
 export type ApprovalDecision = "allow_once" | "allow_session" | "allow_project" | "deny";
 
+export interface ApprovalPromptResult {
+	decision: ApprovalDecision;
+	/** User's typed feedback when denying via "Deny — explain what's wrong". */
+	feedback?: string;
+}
+
 export interface ApprovalView {
 	toolName: string;
 	domain: string;
@@ -16,10 +22,11 @@ export interface ApprovalView {
 	highlight?: boolean;
 }
 
-const OPT_ONCE = "1. Allow Once";
-const OPT_SESSION = "2. Allow for this session";
-const OPT_PROJECT = "3. Allow for this Project";
-const OPT_DENY = "4. Deny";
+const OPT_ONCE = "Allow Once";
+const OPT_SESSION = "Allow for this session";
+const OPT_PROJECT = "Allow for this Project";
+const OPT_DENY_FEEDBACK = "Deny — explain what's wrong";
+const OPT_DENY = "Deny";
 
 type HighlightFn = (code: string, lang?: string) => string[];
 
@@ -43,19 +50,24 @@ export function commandLine(command: string, highlighter?: HighlightFn): string 
 	return `Command: ${highlighter(command, "bash").join("\n")}`;
 }
 
-/** Pure: prompt options for a level (reusableUnsafe caps to Once/Deny). */
+/** Pure: prompt options for a level (reusableUnsafe caps grants to Once; deny options always include feedback). */
 export function optionsForLevel(level: ApprovalLevel, reusableUnsafe: boolean): string[] {
-	if (reusableUnsafe) return [OPT_ONCE, OPT_DENY];
+	const denyTail = [OPT_DENY_FEEDBACK, OPT_DENY];
+	if (reusableUnsafe) return [OPT_ONCE, ...denyTail];
 	switch (level) {
 		case "once":
-			return [OPT_ONCE, OPT_DENY];
+			return [OPT_ONCE, ...denyTail];
 		case "session":
-			return [OPT_ONCE, OPT_SESSION, OPT_DENY];
+			return [OPT_ONCE, OPT_SESSION, ...denyTail];
 		case "project":
-			return [OPT_ONCE, OPT_SESSION, OPT_PROJECT, OPT_DENY];
+			return [OPT_ONCE, OPT_SESSION, OPT_PROJECT, ...denyTail];
 		case "auto":
-			return [OPT_ONCE, OPT_SESSION, OPT_DENY];
+			return [OPT_ONCE, OPT_SESSION, ...denyTail];
 	}
+}
+
+function numbered(options: string[]): string[] {
+	return options.map((o, i) => `${i + 1}. ${o}`);
 }
 
 function domainLabel(domain: string): string {
@@ -69,8 +81,8 @@ function domainLabel(domain: string): string {
  * patterns; plain tools show tool name + input preview. Options are capped by
  * the per-tool approval level.
  */
-export async function promptApproval(ctx: ExtensionContext, view: ApprovalView): Promise<ApprovalDecision> {
-	if (!ctx.hasUI) return "deny";
+export async function promptApproval(ctx: ExtensionContext, view: ApprovalView): Promise<ApprovalPromptResult> {
+	if (!ctx.hasUI) return { decision: "deny" };
 
 	const lines: string[] = [];
 	const isCommand = view.domain === "ssh" || view.domain === "bash";
@@ -92,10 +104,22 @@ export async function promptApproval(ctx: ExtensionContext, view: ApprovalView):
 	}
 	lines.push(`Approval level for ${view.toolName}: ${view.level}`);
 
-	const selected = await ctx.ui.select(lines.join("\n"), optionsForLevel(view.level, view.reusableUnsafe));
-	if (!selected) return "deny";
-	if (selected === OPT_ONCE) return "allow_once";
-	if (selected === OPT_SESSION) return "allow_session";
-	if (selected === OPT_PROJECT) return "allow_project";
-	return "deny";
+	const options = optionsForLevel(view.level, view.reusableUnsafe);
+	const selected = await ctx.ui.select(lines.join("\n"), numbered(options));
+	if (!selected) return { decision: "deny" };
+	const choice = options[numbered(options).indexOf(selected)] ?? OPT_DENY;
+	if (choice === OPT_ONCE) return { decision: "allow_once" };
+	if (choice === OPT_SESSION) return { decision: "allow_session" };
+	if (choice === OPT_PROJECT) return { decision: "allow_project" };
+	if (choice === OPT_DENY_FEEDBACK) {
+		const raw = await ctx.ui.input(
+			"What's the problem?",
+			'Describe the issue — e.g. "don\'t touch main, use a feature branch"',
+		);
+		const feedback = raw?.trim();
+		if (!feedback) return { decision: "deny" };
+		// Hard cap: the text travels verbatim into the block reason and the audit log.
+		return { decision: "deny", feedback: feedback.slice(0, 500) };
+	}
+	return { decision: "deny" };
 }

@@ -31,6 +31,8 @@ export interface ApprovalResult {
 	scope?: "session" | "project" | "global";
 	level?: ApprovalLevel;
 	blockReason?: string;
+	/** User feedback attached to a deny ("Deny — explain what's wrong"). */
+	feedback?: string;
 }
 
 export interface ApprovalGateDeps {
@@ -133,7 +135,7 @@ export function createApprovalGate(deps: ApprovalGateDeps) {
 			return { allowed: false, level, blockReason: "gate: not approved (no UI available to prompt)" };
 		}
 
-		const decision = await promptApproval(ctx, {
+		const { decision, feedback } = await promptApproval(ctx, {
 			toolName: req.toolName,
 			domain: req.domain,
 			target: req.target,
@@ -146,12 +148,15 @@ export function createApprovalGate(deps: ApprovalGateDeps) {
 		});
 
 		if (decision === "deny") {
-			await deps.audit({ event: "user_denied", toolName: req.toolName });
+			await deps.audit({ event: "user_denied", toolName: req.toolName, ...(feedback ? { withFeedback: true, feedback } : {}) });
 			return {
 				allowed: false,
 				decision,
 				level,
-				blockReason: "gate: the user denied this command. Do not retry variants. Ask the user how to proceed.",
+				feedback,
+				blockReason: feedback
+					? `gate: the user denied this command with feedback: "${feedback}". Follow the user's feedback, then request approval again with a corrected call.`
+					: "gate: the user denied this command. Do not retry variants. Ask the user how to proceed.",
 			};
 		}
 

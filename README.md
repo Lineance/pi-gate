@@ -65,12 +65,14 @@ Fewer round trips = fewer RetryGuard false trips.
 
 | Level | Prompt options | Meaning |
 |---|---|---|
-| `once` | Once / Deny | ceiling = this call |
-| `session` (default) | Once / Session / Deny | ceiling = this session |
-| `project` | Once / Session / Project / Deny | ceiling = persistent (trust-gated) |
+| `once` | Once / Deny + feedback / Deny | ceiling = this call |
+| `session` (default) | Once / Session / Deny + feedback / Deny | ceiling = this session |
+| `project` | Once / Session / Project / Deny + feedback / Deny | ceiling = persistent (trust-gated) |
 | `auto` | never prompts | config is the approval; meaningful only with allowlist on, otherwise falls back to `session` |
 
 Levels cap **new** grants only; existing grants still auto-allow. `forcePrompt` (danger confirm) bypasses all grants. `reusableUnsafe` commands (chained-downgraded, uncertain, relative paths, redirects, ssh payloads) are always capped to Once/Deny.
+
+**Deny with feedback.** `Deny — explain what's wrong` opens a text input; what you type travels verbatim to the agent in the block reason (`the user denied this command with feedback: "…"`), so it fixes the described problem instead of guessing. Empty input or Esc falls back to a plain deny. Feedback denials grant nothing, still count toward the RetryGuard circuit breaker, and land in the audit log (secret-redacted).
 
 Approval prompts syntax-highlight the command with pi's bundled highlighter (theme-aware ANSI, same coloring as chat code blocks). Disable for RPC clients that don't render ANSI: `"approvalUi": { "highlight": false }`.
 
@@ -266,7 +268,7 @@ Drop the legacy paths in v3 once every deployment has migrated.
 npm test    # node --experimental-strip-types --test tests/*.test.ts
 ```
 
-164 tests: chain AST matrix (quotes/escapes/background/heredoc/here-strings/pipes/brace groups), allowlist rule semantics, nested unwrap + interpreter denial, ssh two-channel + registration-state detection, path (incl. `host:` stripping and drive letters), danger/smuggling/indirect channels, secrets, writeScope, interactive, git flag clusters + global options, self-config protection (relative/dir/traversal), RetryGuard state machine, GuardRegistry parallel aggregation (order/crash/flags), config v2 merge + profile precedence + validation, store/trust rename migration, redaction counterexamples, reason formatting, approval levels.
+171 tests: chain AST matrix (quotes/escapes/background/heredoc/here-strings/pipes/brace groups), allowlist rule semantics, nested unwrap + interpreter denial, ssh two-channel + registration-state detection, path (incl. `host:` stripping and drive letters), danger/smuggling/indirect channels, secrets, writeScope, interactive, git flag clusters + global options, self-config protection (relative/dir/traversal), RetryGuard state machine, GuardRegistry parallel aggregation (order/crash/flags), config v2 merge + profile precedence + validation, store/trust rename migration, redaction counterexamples, reason formatting, approval levels + UI (highlight, deny-with-feedback).
 
 ## Lineage
 
