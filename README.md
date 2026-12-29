@@ -109,11 +109,10 @@ A rulebook is a versioned allowlist rule package that **carries its own fixture 
 
 ## The /gate panel: one page for every session switch
 
-`/gate` (or `/gate guards`) opens a single compact panel — pick a row to act, the page re-renders live, Esc/close exits. Rows pack several items: a tool row cycles every tool on it (`allow→gate→deny`), a guard row flips every ●/○ guard on it:
+`/gate` (or `/gate guards`) opens a compact TUI panel where several tools/guards share a line and you move the cursor item by item: `←→` move within a row (wraps to the next/previous row), `↑↓` change rows, `Enter` applies the highlighted token, `Esc` closes. Tools show `name=policy` (Enter cycles `allow→gate→deny`), guards show ●on/○off (Enter flips):
 
 ```
 gate ● · standard · grants 2 · blocks 0
-pick a row: tools cycle · guards flip · esc close
 
 ● ON → ○ OFF
 posture standard → strict
@@ -123,13 +122,16 @@ default=allow
 ●chain ●nested ○allowlist ●ssh
 ●path ●danger ●secrets ○writeScope
 ●interactive ●git ●selfConfig ●retry
-reload
-clear grants
-close
+reload  clear grants  close
+←→ item ↑↓ row enter apply esc close
 ```
 
-- **Tools** cycle `allow → gate → deny` per row (session scope).
-- **Guards** flip ●on/○off per row, including the `retry` circuit breaker; disabling hard guards (`secrets`, `selfConfig`) is session-scoped and audited.
+- **Tools** cycle `allow → gate → deny` individually (session scope).
+- **Guards** flip ●on/○off individually, including the `retry` circuit breaker; disabling hard guards (`secrets`, `selfConfig`) is session-scoped and audited.
+- **Posture** cycles standard → strict → paranoid.
+- Session toggles **survive** `/gate reload` and mtime hot reloads; they reset on a new session. Persist permanently via `gate_policy`.
+- The footer status follows every change (`gate: active` / `gate: off` / `gate: FAIL-CLOSED`).
+- Non-TUI hosts (RPC) fall back to a one-item-per-line select loop with the same actions.
 - **Posture** cycles standard → strict → paranoid.
 - Session toggles **survive** `/gate reload` and mtime hot reloads; they reset on a new session. Persist permanently via `gate_policy`.
 - The footer status follows every change (`gate: active` / `gate: off` / `gate: FAIL-CLOSED`).
