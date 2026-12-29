@@ -84,7 +84,28 @@ test("C2: relative redirect into .pi/gate.json blocks", () => {
 test("C2: directory-level delete (.pi) blocks", () => {
 	const v = selfConfig.check(cmdTarget(`rm -rf /srv/proj/.pi`), fullCtx()) as any;
 	assert.equal(v.action, "block");
-	assert.match(v.reason.violation, /protected gate file/);
+	assert.match(v.reason.violation, /protected gate directory/);
+});
+
+test("C2+: non-gate files under a protected dir are NOT blocked (extension skills, settings)", () => {
+	// regression: the agent-dir subtree was treated as protected, so writes to
+	// extension npm packages inside ~/.pi/agent were falsely blocked
+	const skill = selfConfig.check(
+		{ kind: "tool", toolName: "write", input: { path: "/home/u/.pi/agent/npm/node_modules/@eko24ive/pi-ask/skills/ask-user/skill.md" } },
+		fullCtx(),
+	) as any;
+	assert.equal(skill.action, "pass");
+	const settings = selfConfig.check({ kind: "tool", toolName: "write", input: { path: "/home/u/.pi/agent/settings.json" } }, fullCtx()) as any;
+	assert.equal(settings.action, "pass");
+	const rm = selfConfig.check(cmdTarget(`rm -rf /home/u/.pi/agent/npm`), fullCtx()) as any;
+	assert.equal(rm.action, "pass");
+});
+
+test("C2+: agent dir itself and gate-owned files still block", () => {
+	const dir = selfConfig.check(cmdTarget(`rm -rf /home/u/.pi/agent`), fullCtx()) as any;
+	assert.equal(dir.action, "block");
+	const audit = selfConfig.check(cmdTarget(`rm /home/u/.pi/agent/gate-audit.log`), fullCtx()) as any;
+	assert.equal(audit.action, "block");
 });
 
 test("C2: relative sed -i blocks", () => {

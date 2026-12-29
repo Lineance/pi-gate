@@ -34,10 +34,14 @@ function protectedSet(ctx: GuardContext): { files: Set<string>; dirs: string[] }
 	return { files, dirs };
 }
 
-function hitResolved(candidate: string, prot: { files: Set<string>; dirs: string[] }): string | null {
-	if (prot.files.has(candidate)) return candidate;
+function hitResolved(candidate: string, prot: { files: Set<string>; dirs: string[] }): "file" | "dir" | null {
+	if (prot.files.has(candidate)) return "file";
 	for (const dir of prot.dirs) {
-		if (dir && (candidate === dir || candidate.startsWith(`${dir}/`))) return candidate;
+		// Directory protection means the directory ITSELF is the target
+		// (`rm -rf ~/.pi/agent`, `rm -rf .pi`) — not the whole subtree.
+		// Non-gate descendants (extensions, npm packages, sessions, settings)
+		// stay writable, or every file under the agent dir would be blocked.
+		if (dir && candidate === dir) return "dir";
 	}
 	return null;
 }
@@ -69,14 +73,15 @@ export class SelfConfigGuard implements Guard {
 		if (prot.files.size === 0) return { action: "pass" };
 
 		const checkCandidate = (candidate: string, where: string): GuardVerdict | null => {
-			const found = hitResolved(resolveCandidate(candidate, ctx), prot);
-			if (found !== null) {
+			const resolved = resolveCandidate(candidate, ctx);
+			const kind = hitResolved(resolved, prot);
+			if (kind !== null) {
 				return {
 					action: "block",
 					reason: {
 						guard: this.id,
 						title: this.label,
-						violation: `\`${found}\` is a protected gate file (write via \`${where}\`)`,
+						violation: `\`${resolved}\` is a protected gate ${kind === "dir" ? "directory" : "file"} (write via \`${where}\`)`,
 						hint: "Use the gate_policy tool to change policy. It previews and asks the user.",
 					},
 				};
