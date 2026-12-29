@@ -285,7 +285,7 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 			snapshotMtimes();
 			guardHealthy = true;
 			healthDetail = "ok";
-			ctx.ui.setStatus("gate", ctx.ui.theme.fg("accent", `gate: active (${summarizeRouting()})`));
+			ctx.ui.setStatus("gate", ctx.ui.theme.fg("accent", "gate: active"));
 		} catch (e) {
 			guardHealthy = false;
 			healthDetail = e instanceof Error ? e.message : String(e);
@@ -293,15 +293,6 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 			ctx.ui.notify(`gate startup failed: ${healthDetail}`, "error");
 		}
 	});
-
-	function summarizeRouting(): string {
-		const gate = Object.entries(config.tools).filter(([, p]) => p === "gate").map(([t]) => t);
-		const deny = Object.entries(config.tools).filter(([, p]) => p === "deny").map(([t]) => t);
-		const parts: string[] = [];
-		if (gate.length > 0) parts.push(`gate:${gate.join(",")}`);
-		if (deny.length > 0) parts.push(`deny:${deny.join(",")}`);
-		return parts.join(" ") || "all allow";
-	}
 
 	pi.on("before_agent_start", async (event: any) => {
 		// New user message: retry halt and counter reset here.
