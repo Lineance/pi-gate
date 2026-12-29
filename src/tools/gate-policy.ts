@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { writeAtomicSecure } from "../policy/store.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { deepMerge, isPlainObject, projectConfigPath, readConfigFile, simulateConfig, globalConfigPath } from "../config.ts";

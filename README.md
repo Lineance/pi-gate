@@ -268,7 +268,7 @@ Drop the legacy paths in v3 once every deployment has migrated.
 npm test    # node --experimental-strip-types --test tests/*.test.ts
 ```
 
-171 tests: chain AST matrix (quotes/escapes/background/heredoc/here-strings/pipes/brace groups), allowlist rule semantics, nested unwrap + interpreter denial, ssh two-channel + registration-state detection, path (incl. `host:` stripping and drive letters), danger/smuggling/indirect channels, secrets, writeScope, interactive, git flag clusters + global options, self-config protection (relative/dir/traversal), RetryGuard state machine, GuardRegistry parallel aggregation (order/crash/flags), config v2 merge + profile precedence + validation, store/trust rename migration, redaction counterexamples, reason formatting, approval levels + UI (highlight, deny-with-feedback).
+173 tests: chain AST matrix (quotes/escapes/background/heredoc/here-strings/pipes/brace groups), allowlist rule semantics, nested unwrap + interpreter denial, ssh two-channel + registration-state detection, path (incl. `host:` stripping and drive letters), danger/smuggling/indirect channels, secrets, writeScope, interactive, git flag clusters + global options, self-config protection (relative/dir/traversal), RetryGuard state machine, GuardRegistry parallel aggregation (order/crash/flags), config v2 merge + profile precedence + validation, store/trust rename migration, redaction counterexamples, reason formatting, approval levels + UI (highlight, deny-with-feedback).
 
 ## Lineage
 
