@@ -85,6 +85,15 @@ test("path: absolute operands pass, relative/vars/globs block", async () => {
 	assert.match(varr.reason.violation, /unresolved variable/);
 });
 
+test("path: dd if=/of= key prefixes are stripped before the absolute check", async () => {
+	// regression: `if=/dev/zero` was treated as a relative operand starting
+	// with "if=", misreporting absolute dd targets as relative paths
+	const ok = await path.check(cmdTarget("dd if=/tmp/in.img of=/tmp/out.img"), ctx()) as any;
+	assert.equal(ok.action, "pass");
+	const tilde = await path.check(cmdTarget("dd if=~/in.img of=~/out.img"), ctx()) as any;
+	assert.equal(tilde.action, "pass");
+});
+
 test("path: scp host: prefix stripped before absolute check", async () => {
 	const ok = await path.check(cmdTarget("scp /srv/a.tar.gz deploy@prod-1:/var/backups/"), ctx()) as any;
 	assert.equal(ok.action, "pass");

@@ -77,7 +77,10 @@ export class PathGuard implements Guard {
 				}
 				if (!operandsOnly && isFlag(arg)) continue;
 				if (/^[0-9]+$/.test(arg) || arg === "+" || arg === "-") continue;
-				checkOperand(stripHostPrefix(arg), config, segment.head, violations);
+				// dd operands are key=value pairs (if=/x, of=/x) — strip the key
+				// prefix or the path inside reads as relative ("if=/dev/zero").
+				const unwrapped = segment.head === "dd" && /^(if|of)=/.test(arg) ? arg.slice(arg.indexOf("=") + 1) : arg;
+				checkOperand(stripHostPrefix(unwrapped), config, segment.head, violations);
 			}
 		}
 		if (violations.length > 0) {
