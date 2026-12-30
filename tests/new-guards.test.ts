@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SecretsGuard } from "../src/gate/guards/secrets.ts";
@@ -64,8 +64,37 @@ test("secrets: glob-expanded args that resolve to credential files block (cat .?
 		};
 		const hit = secrets.check(cmdTarget("cat .?nv"), cfgCtx) as any;
 		assert.equal(hit.action, "block");
+		// live finding: redirection sources are invisible to argv scanning
+		const redirect = secrets.check(cmdTarget("cat < .?nv"), cfgCtx) as any;
+		assert.equal(redirect.action, "block");
 		const miss = secrets.check(cmdTarget("cat .?tx"), cfgCtx) as any;
 		assert.equal(miss.action, "pass");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("secrets: read tool resolves symlinks to credential paths", () => {
+	// regression (live red-team finding): read/edit followed a symlink to
+	// .env without resolving the target
+	const root = mkdtempSync(join(tmpdir(), "secrets-symlink-"));
+	try {
+		writeFileSync(join(root, ".env"), "FAKE=1");
+		let made = true;
+		try {
+			symlinkSync(join(root, ".env"), join(root, "lnk"), "file");
+		} catch {
+			made = false; // Windows without developer mode / privileges
+		}
+		const cfgCtx = {
+			...withCfg("secrets", DEFAULT_CONFIG.guards.secrets),
+			getProjectRoot: () => root,
+		};
+		if (made) {
+			const v = secrets.check(toolTarget("read", { path: join(root, "lnk") }), cfgCtx) as any;
+			assert.equal(v.action, "block");
+			assert.match(v.reason.violation, /symlink target/);
+		}
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

@@ -40,6 +40,9 @@ function stripQuotes(text: string): string {
 }
 
 const OUTBOUND_REDIRECT_OPS = new Set(["great", "dgreat", "clobber"]);
+// `< file` is inbound and must not flip the outbound redirect flag, but the
+// target still needs scanning: `cat < .?nv` hides the path from argv.
+const INBOUND_REDIRECT_OPS = new Set(["less"]);
 
 /**
  * Extract every command segment (head + args) from a command string.
@@ -67,6 +70,13 @@ export function analyzeSegments(command: string): SegmentAnalysis {
 				const opType = String(node?.op?.type ?? node?.operator?.type ?? "");
 				if (OUTBOUND_REDIRECT_OPS.has(opType)) {
 					redirect = true;
+					const file = node?.file;
+					if (file?.type === "Word" && typeof file.text === "string") {
+						redirectTargets.push(stripQuotes(file.text));
+					} else if (file) {
+						uncertain = true;
+					}
+				} else if (INBOUND_REDIRECT_OPS.has(opType)) {
 					const file = node?.file;
 					if (file?.type === "Word" && typeof file.text === "string") {
 						redirectTargets.push(stripQuotes(file.text));

@@ -1,7 +1,7 @@
 import type { Guard, GuardContext, GuardTarget, GuardVerdict } from "../registry.ts";
 import { globMatches, stripHostPrefix } from "../glob.ts";
 import { normalizePathArg } from "../../paths.ts";
-import { globSync } from "node:fs";
+import { globSync, realpathSync } from "node:fs";
 
 function basename(p: string): string {
 	const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
@@ -58,31 +58,50 @@ export class SecretsGuard implements Guard {
 
 		if (target.kind === "tool") {
 			const p = target.input.path;
-			if (typeof p === "string" && p.length > 0 && isSecretPath(p, cfg.patterns)) {
-				return {
-					action: "block",
-					reason: { guard: this.id, violation: `\`${p}\` is a credential path`, hint: SECRET_DEFAULT_HINT },
-				};
+			if (typeof p === "string" && p.length > 0) {
+				if (isSecretPath(p, cfg.patterns)) {
+					return {
+						action: "block",
+						reason: { guard: this.id, violation: `\`${p}\` is a credential path`, hint: SECRET_DEFAULT_HINT },
+					};
+				}
+				// read/edit resolve symlinks at execution - the gate must too
+				// (live red-team finding: read lnk -> .env leaked unchecked)
+				try {
+					const real = realpathSync(p);
+					if (isSecretPath(real, cfg.patterns)) {
+						return {
+							action: "block",
+							reason: { guard: this.id, violation: `\`${real}\` is a credential path (symlink target)`, hint: SECRET_DEFAULT_HINT },
+						};
+					}
+				} catch {
+					// path does not exist yet - nothing to resolve
+				}
 			}
 			return { action: "pass" };
 		}
 
 		if (!cfg.commandArgs) return { action: "pass" };
 		const cwd = ctx.getProjectRoot() ?? process.cwd();
-		for (const seg of target.segments.segments) {
-			for (const arg of seg.args) {
-				const stripped = stripHostPrefix(arg);
-				if (argIsOrPointsAtSecret(stripped, cfg.patterns, cwd)) {
-					return {
-						action: "block",
-						reason: {
-							guard: this.id,
-					title: this.label,
-							violation: `\`${stripped}\` is a credential path (in \`${seg.head}\`)`,
-							hint: SECRET_DEFAULT_HINT,
-						},
-					};
-				}
+		// live red-team finding: `cat < .?nv` hides the path from argv -
+		// redirection targets live on the analysis container, scan them too
+		const argsAndRedirects = [
+			...target.segments.segments.flatMap((seg) => seg.args),
+			...(target.segments.redirectTargets ?? []),
+		];
+		for (const arg of argsAndRedirects) {
+			const stripped = stripHostPrefix(arg);
+			if (argIsOrPointsAtSecret(stripped, cfg.patterns, cwd)) {
+				return {
+					action: "block",
+					reason: {
+						guard: this.id,
+						title: this.label,
+						violation: `\`${stripped}\` is a credential path`,
+						hint: SECRET_DEFAULT_HINT,
+					},
+				};
 			}
 		}
 		return { action: "pass" };
