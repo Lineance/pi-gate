@@ -119,6 +119,17 @@ test("selfConfig: reading config is free", () => {
 	assert.equal(v.action, "pass");
 });
 
+test("selfConfig: read-only tools stay free even on protected paths (regression)", () => {
+	// regression: PATH_PARAM_KEYS were checked on EVERY tool, so the read tool
+	// was blocked on gate.json despite "reads stay free"
+	for (const toolName of ["read", "grep", "ls"]) {
+		const v = selfConfig.check({ kind: "tool", toolName, input: { path: "/srv/proj/.pi/gate.json" } }, ctx(scCfg)) as any;
+		assert.equal(v.action, "pass", toolName);
+	}
+	const sshEdit = selfConfig.check({ kind: "tool", toolName: "ssh_edit", input: { path: "/srv/proj/.pi/gate.json" } }, ctx(scCfg)) as any;
+	assert.equal(sshEdit.action, "block");
+});
+
 test("selfConfig: unrelated writes pass", () => {
 	const v = selfConfig.check(cmdTarget("rm -rf /tmp/cache"), ctx(scCfg)) as any;
 	assert.equal(v.action, "pass");

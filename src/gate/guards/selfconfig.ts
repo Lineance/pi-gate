@@ -90,6 +90,14 @@ export class SelfConfigGuard implements Guard {
 		};
 
 		if (target.kind === "tool") {
+			// Only write-capable tools carry protected-path intent. Read-only
+			// tools (read/grep/ls) stay free even on protected paths — the doc
+			// contract is "reads stay free".
+			const writeTool =
+				target.toolName === "write" ||
+				target.toolName === "edit" ||
+				ctx.config.absolutePathTools.includes(target.toolName);
+			if (!writeTool) return { action: "pass" };
 			const input = target.input as Record<string, unknown>;
 			for (const key of PATH_PARAM_KEYS) {
 				const v = input[key];
