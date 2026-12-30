@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { SecretsGuard } from "../src/gate/guards/secrets.ts";
 import { WriteScopeGuard } from "../src/gate/guards/writescope.ts";
 import { InteractiveGuard } from "../src/gate/guards/interactive.ts";
@@ -29,6 +32,7 @@ function withCfg(section: string, value: unknown) {
 		config: { ...DEFAULT_CONFIG, guards: { ...DEFAULT_CONFIG.guards, [section]: value } },
 		getActiveTools: () => [],
 		audit: async () => {},
+		getProjectRoot: () => "/srv/proj",
 	} as any;
 }
 
@@ -45,6 +49,26 @@ test("secrets: command arg ~/.ssh/id_rsa blocked", () => {
 	const v = secrets.check(cmdTarget("cat ~/.ssh/id_rsa"), withCfg("secrets", DEFAULT_CONFIG.guards.secrets)) as any;
 	assert.equal(v.action, "block");
 	assert.match(v.reason.violation, /credential path/);
+});
+
+test("secrets: glob-expanded args that resolve to credential files block (cat .?nv)", () => {
+	// regression (live red-team finding): `cat .?nv` carries no literal
+	// credential path; bash expanded the glob after inspection and the fake
+	// secrets printed. Expand glob-carrying args against the project root.
+	const root = mkdtempSync(join(tmpdir(), "secrets-glob-"));
+	try {
+		writeFileSync(join(root, ".env"), "FAKE=1");
+		const cfgCtx = {
+			...withCfg("secrets", DEFAULT_CONFIG.guards.secrets),
+			getProjectRoot: () => root,
+		};
+		const hit = secrets.check(cmdTarget("cat .?nv"), cfgCtx) as any;
+		assert.equal(hit.action, "block");
+		const miss = secrets.check(cmdTarget("cat .?tx"), cfgCtx) as any;
+		assert.equal(miss.action, "pass");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 test("secrets: directory globs (.ssh/**) match nested paths, not just bare prefixes", () => {
