@@ -115,7 +115,11 @@ export class SelfConfigGuard implements Guard {
 				if (typeof v === "string" && v.length > 0) {
 					// gate-owned filenames are protected on ANY host (remote
 					// gate configs must not be rewritten over ssh either)
-					const bare = normalizePathArg(stripHostPrefix(v));
+					// NO normalizePathArg here: on POSIX a backslash is an ordinary
+					// filename character, and normalizing would fabricate a path
+					// boundary that isn't there (the win32 variant of the regex
+					// already accepts both separators)
+					const bare = stripHostPrefix(v);
 					if (GATE_OWNED_FILE_RE.test(bare)) {
 						return {
 							action: "block",
