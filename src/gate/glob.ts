@@ -7,7 +7,9 @@
 
 const CASE_INSENSITIVE = process.platform === "win32";
 
-function translateGlob(glob: string): string {
+/** Shared glob→regex translation. Exported so the file stays unambiguously
+ * ESM (node strip-types does not apply to ambiguous CJS-detected .ts). */
+export function translateGlob(glob: string): string {
 	return glob
 		.replace(/[.+^${}()|[\]\\]/g, "\\$&")
 		.replace(/\*\*/g, "\u0000")
