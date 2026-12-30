@@ -213,7 +213,7 @@ export const DEFAULT_CONFIG: GateConfig = {
 		secrets: {
 			enabled: true,
 			patterns: [
-				".env*", "*.pem", "*.key", "id_rsa*", "id_ecdsa*", "id_ed25519*", "*.p12", ".ssh/**",
+				".env*", "*.env", "*.env.*", "*.pem", "*.key", "id_rsa*", "id_ecdsa*", "id_ed25519*", "*.p12", ".ssh/**",
 				"credentials*", ".git-credentials", ".netrc", "/etc/shadow*", "/etc/gshadow*",
 				".gnupg/**", ".aws/**", ".kube/config",
 			],

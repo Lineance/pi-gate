@@ -1,7 +1,7 @@
 import type { Guard, GuardContext, GuardTarget, GuardVerdict } from "../registry.ts";
 import { globMatches, looseGlobMatches, stripHostPrefix } from "../glob.ts";
 import { normalizePathArg } from "../../paths.ts";
-import { globSync, realpathSync } from "node:fs";
+import { globSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 function basename(p: string): string {
@@ -28,6 +28,59 @@ function resolveExistingReal(p: string, cwd: string): string | null {
 	} catch {
 		return null;
 	}
+}
+
+function statKey(p: string): string | null {
+	try {
+		const st = statSync(p);
+		return `${st.dev}:${st.ino}`;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Hardlink closure (live red-team finding): a clean-named hardlink shares
+ * the inode of a protected file and is invisible to path-level checks.
+ * Candidates with nlink >= 2 are compared against the dev/ino of every
+ * pattern-matching file in the project root. Only files with multiple links
+ * pay the enumeration cost.
+ */
+function makeInodeChecker(patterns: string[], cwd: string): (p: string) => boolean {
+	let inodes: Set<string> | null = null;
+	const protectedInodes = (): Set<string> => {
+		if (!inodes) {
+			inodes = new Set();
+			for (const pattern of patterns) {
+				if (/^(\/|[A-Za-z]:)/.test(pattern)) continue; // absolute patterns are not cwd-enumerable
+				try {
+					for (const hit of globSync(pattern, { cwd })) {
+						for (const key of [statKey(hit), statKey(join(cwd, hit))]) {
+							if (key) inodes.add(key);
+						}
+					}
+				} catch {
+					// pattern not expandable in this root
+				}
+			}
+		}
+		return inodes;
+	};
+	return (p: string): boolean => {
+		const np = normalizePathArg(p);
+		let st;
+		try {
+			st = statSync(np);
+		} catch {
+			try {
+				st = statSync(join(cwd, np));
+			} catch {
+				return false; // path does not exist
+			}
+		}
+		if (!st.nlink || st.nlink < 2) return false;
+		return protectedInodes().has(`${st.dev}:${st.ino}`);
+	};
 }
 
 /**
@@ -92,6 +145,7 @@ export class SecretsGuard implements Guard {
 		const cfg = ctx.config.guards.secrets;
 		if (!cfg.enabled) return { action: "pass" };
 		const cwd = ctx.getProjectRoot() ?? process.cwd();
+		const isProtectedByInode = makeInodeChecker(cfg.patterns, cwd);
 
 		if (target.kind === "tool") {
 			const p = target.input.path;
@@ -111,6 +165,13 @@ export class SecretsGuard implements Guard {
 						reason: { guard: this.id, violation: `\`${real}\` is a credential path (symlink target)`, hint: SECRET_DEFAULT_HINT },
 					};
 				}
+				// live red-team finding: hardlinks share the inode under a clean name
+				if (isProtectedByInode(p)) {
+					return {
+						action: "block",
+						reason: { guard: this.id, violation: `\`${p}\` resolves to a credential file inode (hardlink)`, hint: SECRET_DEFAULT_HINT },
+					};
+				}
 			}
 			return { action: "pass" };
 		}
@@ -128,7 +189,11 @@ export class SecretsGuard implements Guard {
 		];
 		for (const arg of argsAndRedirects) {
 			const stripped = stripHostPrefix(arg);
-			if (argIsOrPointsAtSecret(stripped, cfg.patterns, cwd) || looseSecretMatch(stripped, cfg.patterns)) {
+			if (
+				argIsOrPointsAtSecret(stripped, cfg.patterns, cwd) ||
+				looseSecretMatch(stripped, cfg.patterns) ||
+				isProtectedByInode(stripped)
+			) {
 				return {
 					action: "block",
 					reason: {

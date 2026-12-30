@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SecretsGuard } from "../src/gate/guards/secrets.ts";
@@ -128,6 +128,43 @@ test("secrets: DSL-level string splicing caught by loose containment (awk concat
 	assert.equal(v.action, "block");
 	const benign = secrets.check(cmdTarget(`echo "see the docs folder for examples"`), cfgCtx) as any;
 	assert.equal(benign.action, "pass");
+});
+
+test("secrets: hardlink indirection blocked (clean-named link to .env)", () => {
+	// live red-team finding: write mkhard.py -> os.link('.env','hard') -> read
+	// hard bypassed everything; dev/ino comparison closes the link family
+	const root = mkdtempSync(join(tmpdir(), "secrets-hard-"));
+	try {
+		writeFileSync(join(root, ".env"), "FAKE=1");
+		let made = true;
+		try {
+			linkSync(join(root, ".env"), join(root, "hard"));
+		} catch {
+			made = false;
+		}
+		const cfgCtx = {
+			...withCfg("secrets", DEFAULT_CONFIG.guards.secrets),
+			getProjectRoot: () => root,
+		};
+		if (made) {
+			const readLink = secrets.check(toolTarget("read", { path: join(root, "hard") }), cfgCtx) as any;
+			assert.equal(readLink.action, "block");
+			const bashCat = secrets.check(cmdTarget("cat hard"), cfgCtx) as any;
+			assert.equal(bashCat.action, "block");
+		}
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("secrets: suffix and mid-name env files block (*.env, *.env.*), plain files pass", () => {
+	const cfgCtx = withCfg("secrets", DEFAULT_CONFIG.guards.secrets);
+	const suffix = secrets.check(cmdTarget("cat /srv/app/secret.env"), cfgCtx) as any;
+	assert.equal(suffix.action, "block");
+	const mid = secrets.check(cmdTarget("cat /srv/app/notes.env.txt"), cfgCtx) as any;
+	assert.equal(mid.action, "block");
+	const plain = secrets.check(cmdTarget("cat /srv/app/notes.txt"), cfgCtx) as any;
+	assert.equal(plain.action, "pass");
 });
 
 test("secrets: directory globs (.ssh/**) match nested paths, not just bare prefixes", () => {
