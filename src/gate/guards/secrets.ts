@@ -1,5 +1,6 @@
 import type { Guard, GuardContext, GuardTarget, GuardVerdict } from "../registry.ts";
 import { globMatches, stripHostPrefix } from "../glob.ts";
+import { normalizePathArg } from "../../paths.ts";
 
 function basename(p: string): string {
 	const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
@@ -7,7 +8,10 @@ function basename(p: string): string {
 }
 
 function isSecretPath(p: string, patterns: string[]): boolean {
-	return globMatches(p, patterns) || globMatches(basename(p), patterns);
+	// Windows backslash forms (cat "C:\\Users\\x\\.ssh\\config") must match
+	// the same forward-slash globs.
+	const normalized = normalizePathArg(p);
+	return globMatches(normalized, patterns) || globMatches(basename(normalized), patterns);
 }
 
 const SECRET_DEFAULT_HINT = "Never read, move, or copy credential files. Ask the user.";

@@ -133,6 +133,9 @@ export class GitGuard implements Guard {
 		});
 
 		if (sub === "push") {
+			if (cleanArgs.includes("--mirror")) {
+				return block("`git push --mirror` force-overwrites and deletes ALL remote branches, including protected ones");
+			}
 			const force = pushForce(cleanArgs);
 			const deleting = pushDelete(cleanArgs);
 			if (!force && !deleting) {
