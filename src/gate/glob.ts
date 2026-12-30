@@ -8,13 +8,24 @@
 const CASE_INSENSITIVE = process.platform === "win32";
 
 export function globToRegExp(glob: string): RegExp {
-	const escaped = glob
+	// `dir/**` also covers the directory itself: `cp -r ~/.gnupg x` and
+	// `rm -rf ~/.gnupg` carry the bare dir as operand, no trailing content.
+	const dirGlob = /\/\*\*$/.test(glob);
+	const body = glob.replace(/\/\*\*$/, "");
+	const escaped = body
 		.replace(/[.+^${}()|[\]\\]/g, "\\$&")
 		.replace(/\*\*/g, "\u0000")
 		.replace(/\*/g, "[^/]*")
 		.replace(/\u0000/g, ".*")
 		.replace(/\?/g, ".");
-	return new RegExp(`^${escaped}$`, CASE_INSENSITIVE ? "i" : "");
+	// Absolute patterns (/etc/shadow*, C:/x) anchor at the string start;
+	// relative patterns (.ssh/**, .env*, id_rsa*) match at any path-segment
+	// boundary — otherwise `.ssh/**` only matched paths literally starting
+	// with `.ssh/` and every nested credential dir leaked.
+	const anchored = /^(\/|[A-Za-z]:)/.test(glob);
+	const prefix = anchored ? "^" : "^(?:.*\\/)?";
+	const tail = dirGlob ? "(?:\\/.*)?$" : "$";
+	return new RegExp(`${prefix}${escaped}${tail}`, CASE_INSENSITIVE ? "i" : "");
 }
 
 export function globMatches(value: string, globs: string[]): boolean {
