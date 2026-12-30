@@ -135,7 +135,7 @@ export interface GateConfig {
 }
 
 const INTERACTIVE_HEADS = ["vim", "vi", "nano", "emacs", "less", "more", "top", "htop", "ftp", "telnet"];
-const REPL_HEADS = ["python", "python3", "node", "deno", "irb", "julia", "R", "ghci", "mysql", "psql", "sqlite3", "mongo", "mongosh"];
+const REPL_HEADS = ["python", "python3", "node", "deno", "irb", "julia", "R", "ghci", "mysql", "psql", "sqlite3", "mongo", "mongosh", "perl", "ruby", "php"];
 
 export const DEFAULT_CONFIG: GateConfig = {
 	version: 2,

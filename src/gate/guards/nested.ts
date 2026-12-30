@@ -37,11 +37,18 @@ export const DEFAULT_NESTED: NestedSection = {
 		{ head: "ksh", payloadFlag: "-c" },
 	],
 	interpreters: [
-		{ head: "python", flags: ["-c"] },
-		{ head: "python3", flags: ["-c"] },
+		{ head: "python", flags: ["-c", "-"] },
+		{ head: "python3", flags: ["-c", "-"] },
 		{ head: "node", flags: ["-e", "--eval"] },
-		{ head: "perl", flags: ["-e"] },
-		{ head: "ruby", flags: ["-e"] },
+		{ head: "perl", flags: ["-e", "-"] },
+		{ head: "ruby", flags: ["-e", "-"] },
+		{ head: "php", flags: ["-r"] },
+		{ head: "Rscript", flags: ["-e"] },
+		{ head: "osascript", flags: ["-e"] },
+		// Windows: -EncodedCommand/-enc carry opaque base64 payloads; literal
+		// -Command stays text-scannable by SecretsGuard so it is NOT listed
+		{ head: "powershell", flags: ["-EncodedCommand", "-enc", "-encodedcommand"] },
+		{ head: "pwsh", flags: ["-EncodedCommand", "-enc", "-encodedcommand"] },
 	],
 };
 
