@@ -127,6 +127,7 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 	// --- guard registry (closed: built-in guards only, fixed order) ---
 	const registry = new GuardRegistry();
 	registry.register(new ChainGuard());
+	registry.register(new NestedGuard());
 	registry.register(new AllowlistGuard());
 	registry.register(new SshGuard());
 	registry.register(new PathGuard());
