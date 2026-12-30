@@ -94,6 +94,15 @@ test("path: dd if=/of= key prefixes are stripped before the absolute check", asy
 	assert.equal(tilde.action, "pass");
 });
 
+test("path: chmod +x flag is not misread as a relative operand", async () => {
+	// regression (live red-team finding): `chmod +x build.sh` blocked because
+	// the +x argument read as a relative path
+	const ok = await path.check(cmdTarget("chmod +x /tmp/build.sh"), ctx()) as any;
+	assert.equal(ok.action, "pass");
+	const rel = await path.check(cmdTarget("chmod +x ./build.sh"), ctx()) as any;
+	assert.equal(rel.action, "block");
+});
+
 test("path: scp host: prefix stripped before absolute check", async () => {
 	const ok = await path.check(cmdTarget("scp /srv/a.tar.gz deploy@prod-1:/var/backups/"), ctx()) as any;
 	assert.equal(ok.action, "pass");

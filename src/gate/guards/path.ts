@@ -11,7 +11,9 @@ export interface PathViolation {
 }
 
 function isFlag(arg: string): boolean {
-	return arg.startsWith("-");
+	// also mode-set clusters like `+x` (chmod +x build.sh) - a leading + is
+	// a flag-style argument, not a path operand
+	return arg.startsWith("-") || /^\+[A-Za-z]{1,4}$/.test(arg);
 }
 
 function checkOperand(arg: string, config: PathSection, segment: string, violations: PathViolation[]): void {
