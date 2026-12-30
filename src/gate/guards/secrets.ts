@@ -2,6 +2,7 @@ import type { Guard, GuardContext, GuardTarget, GuardVerdict } from "../registry
 import { globMatches, stripHostPrefix } from "../glob.ts";
 import { normalizePathArg } from "../../paths.ts";
 import { globSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 
 function basename(p: string): string {
 	const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
@@ -15,6 +16,20 @@ function isSecretPath(p: string, patterns: string[]): boolean {
 	return globMatches(normalized, patterns) || globMatches(basename(normalized), patterns);
 }
 
+/** realpath an arg that may be absolute OR relative to the project root. */
+function resolveExistingReal(p: string, cwd: string): string | null {
+	try {
+		return realpathSync(p);
+	} catch {
+		// not absolute / not present
+	}
+	try {
+		return realpathSync(join(cwd, p));
+	} catch {
+		return null;
+	}
+}
+
 /**
  * Shell globs hide credential paths from string matching: `cat .?nv` never
  * mentions `.env`, yet bash expands it to exactly that at runtime. Expand
@@ -23,13 +38,17 @@ function isSecretPath(p: string, patterns: string[]): boolean {
  */
 function argIsOrPointsAtSecret(arg: string, patterns: string[], cwd: string): boolean {
 	if (isSecretPath(arg, patterns)) return true;
+	// live finding: `dd if=<symlink-to-.env>` - a clean literal link path can
+	// resolve THROUGH to a credential file; realpath is checked alongside
+	const real = resolveExistingReal(arg, cwd);
+	if (real !== null && isSecretPath(real, patterns)) return true;
 	if (!/[*?[]/.test(arg)) return false;
 	try {
 		for (const hit of globSync(normalizePathArg(arg), { cwd })) {
 			if (isSecretPath(hit, patterns)) return true;
 		}
 	} catch {
-		// unexpandable pattern - the literal check above already ran
+		// unexpandable pattern - the literal/realpath checks already ran
 	}
 	return false;
 }
@@ -55,6 +74,7 @@ export class SecretsGuard implements Guard {
 	check(target: GuardTarget, ctx: GuardContext): GuardVerdict {
 		const cfg = ctx.config.guards.secrets;
 		if (!cfg.enabled) return { action: "pass" };
+		const cwd = ctx.getProjectRoot() ?? process.cwd();
 
 		if (target.kind === "tool") {
 			const p = target.input.path;
@@ -67,27 +87,26 @@ export class SecretsGuard implements Guard {
 				}
 				// read/edit resolve symlinks at execution - the gate must too
 				// (live red-team finding: read lnk -> .env leaked unchecked)
-				try {
-					const real = realpathSync(p);
-					if (isSecretPath(real, cfg.patterns)) {
-						return {
-							action: "block",
-							reason: { guard: this.id, violation: `\`${real}\` is a credential path (symlink target)`, hint: SECRET_DEFAULT_HINT },
-						};
-					}
-				} catch {
-					// path does not exist yet - nothing to resolve
+				const real = resolveExistingReal(p, cwd);
+				if (real !== null && isSecretPath(real, cfg.patterns)) {
+					return {
+						action: "block",
+						reason: { guard: this.id, violation: `\`${real}\` is a credential path (symlink target)`, hint: SECRET_DEFAULT_HINT },
+					};
 				}
 			}
 			return { action: "pass" };
 		}
 
 		if (!cfg.commandArgs) return { action: "pass" };
-		const cwd = ctx.getProjectRoot() ?? process.cwd();
 		// live red-team finding: `cat < .?nv` hides the path from argv -
 		// redirection targets live on the analysis container, scan them too
 		const argsAndRedirects = [
-			...target.segments.segments.flatMap((seg) => seg.args),
+			...target.segments.segments.flatMap((seg) =>
+				// dd operands are key=value pairs (if=/of=) - strip the key or
+				// the path inside reads as "if=..." (live red-team finding)
+				seg.args.map((a) => (seg.head === "dd" && /^(if|of)=/.test(a) ? a.slice(a.indexOf("=") + 1) : a)),
+			),
 			...(target.segments.redirectTargets ?? []),
 		];
 		for (const arg of argsAndRedirects) {

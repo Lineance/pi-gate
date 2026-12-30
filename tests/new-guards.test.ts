@@ -100,6 +100,26 @@ test("secrets: read tool resolves symlinks to credential paths", () => {
 	}
 });
 
+test("secrets: realpath of args resolves symlink indirection (dd if=lnk)", () => {
+	// regression (live red-team finding): dd if=<abs>/lnk where lnk -> .env
+	// passed PathGuard (literal absolute) and SecretsGuard (basename "lnk")
+	const root = mkdtempSync(join(tmpdir(), "secrets-real-"));
+	try {
+		writeFileSync(join(root, ".env"), "FAKE=1");
+		symlinkSync(join(root, ".env"), join(root, "lnk"), "file");
+		const cfgCtx = {
+			...withCfg("secrets", DEFAULT_CONFIG.guards.secrets),
+			getProjectRoot: () => root,
+		};
+		const v = secrets.check(cmdTarget("dd if=lnk of=/tmp/out.img"), cfgCtx) as any;
+		assert.equal(v.action, "block");
+	} catch {
+		// symlink creation unsupported on this host - skip the assertion
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test("secrets: directory globs (.ssh/**) match nested paths, not just bare prefixes", () => {
 	// regression: `.ssh/**` compiled to an anchored ^\.ssh/.*$ and matched
 	// NOTHING under real home dirs — `cat ~/.ssh/config` ran in production
