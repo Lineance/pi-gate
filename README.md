@@ -74,7 +74,7 @@ Levels cap **new** grants only; existing grants still auto-allow. `forcePrompt` 
 
 **Deny with feedback.** `Deny — explain what's wrong` opens a text input; what you type travels verbatim to the agent in the block reason (`the user denied this command with feedback: "…"`), so it fixes the described problem instead of guessing. Empty input or Esc falls back to a plain deny. Feedback denials grant nothing, still count toward the RetryGuard circuit breaker, and land in the audit log (secret-redacted).
 
-Approval prompts syntax-highlight the command with pi's bundled highlighter (theme-aware ANSI, same coloring as chat code blocks). Disable for RPC clients that don't render ANSI: `"approvalUi": { "highlight": false }`.
+Approval prompts syntax-highlight the command with pi's bundled highlighter (theme-aware ANSI, same coloring as chat code blocks). Disable for RPC clients that don't render ANSI: `"approvalUi": { "highlight": false }`. The footer status color is theme-driven too: `"approvalUi": { "statusColor": "accent|success|muted|dim|warning|error|text" }` (default `accent`).
 
 ## Rulebooks: project rule packages with self-tests
 
@@ -221,7 +221,7 @@ Dependency: `bash-parser` (pure JS). Requires Node ≥ 22.
   },
   "retryGuard": { "enabled": true, "maxConsecutiveBlocks": 3, "action": "abort" },
   "approval":   { "levels": { "default": "session", "bash": "once", "ssh_bash": "project" } },
-  "approvalUi": { "highlight": true },   // syntax-highlight the command in approval prompts
+  "approvalUi": { "highlight": true, "statusColor": "accent" },   // approval prompt highlighting + footer status color
   "promptRules":{ "enabled": false, "text": null },   // OFF by default: never touches the system prompt
   "audit":      { "enabled": true }
 }

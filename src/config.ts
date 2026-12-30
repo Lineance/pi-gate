@@ -114,6 +114,8 @@ export interface ApprovalConfig {
 export interface ApprovalUiSection {
 	/** Syntax-highlight the command in approval prompts (pi theme-aware ANSI). Turn off for RPC clients that don't render ANSI. */
 	highlight: boolean;
+	/** Theme fg token for the footer "gate: active" item (accent|success|muted|dim|warning|error|text). */
+	statusColor: string;
 }
 
 export interface GateConfig {
@@ -226,7 +228,7 @@ export const DEFAULT_CONFIG: GateConfig = {
 	rulebooks: [],
 	retryGuard: { enabled: true, maxConsecutiveBlocks: 3, action: "abort" },
 	approval: { levels: { default: "session" } },
-	approvalUi: { highlight: true },
+	approvalUi: { highlight: true, statusColor: "accent" },
 	promptRules: { mode: "auto" },
 	audit: { enabled: true },
 };
@@ -338,6 +340,10 @@ export function validateConfig(config: GateConfig): void {
 
 	if (typeof config.approvalUi.highlight !== "boolean") {
 		throw new Error(`gate config: approvalUi.highlight must be boolean, got: ${config.approvalUi.highlight}`);
+	}
+	const STATUS_COLORS = new Set(["accent", "success", "muted", "dim", "warning", "error", "text"]);
+	if (!STATUS_COLORS.has(config.approvalUi.statusColor)) {
+		throw new Error(`gate config: approvalUi.statusColor must be accent|success|muted|dim|warning|error|text, got: ${config.approvalUi.statusColor}`);
 	}
 
 	if (config.promptRules.mode !== undefined && !["auto", "off"].includes(config.promptRules.mode)) {

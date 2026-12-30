@@ -198,7 +198,8 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 			ui.setStatus("gate", ui.theme.fg("dim", "gate: off"));
 			return;
 		}
-		ui.setStatus("gate", ui.theme.fg("accent", "gate: active"));
+		const color = config.approvalUi.statusColor;
+		ui.setStatus("gate", color === "text" ? "gate: active" : ui.theme.fg(color as never, "gate: active"));
 	}
 
 	// --- mtime lazy reload: manual edits to config files are picked up ---

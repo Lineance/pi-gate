@@ -55,10 +55,16 @@ test("commandLine: one highlighted line per command line", () => {
 test("config: approvalUi defaults to highlight=true and validates", () => {
 	const cfg = simulateConfig(null, null);
 	assert.equal(cfg.approvalUi.highlight, true);
+	assert.equal(cfg.approvalUi.statusColor, "accent");
 	assert.equal(simulateConfig({ approvalUi: { highlight: false } }, null).approvalUi.highlight, false);
+	assert.equal(simulateConfig({ approvalUi: { statusColor: "dim" } }, null).approvalUi.statusColor, "dim");
 	assert.throws(
 		() => simulateConfig({ approvalUi: { highlight: "yes" } }, null),
 		/approvalUi\.highlight must be boolean/,
+	);
+	assert.throws(
+		() => simulateConfig({ approvalUi: { statusColor: "chartreuse" } }, null),
+		/approvalUi\.statusColor must be/,
 	);
 });
 
