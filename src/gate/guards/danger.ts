@@ -53,6 +53,15 @@ export function dangerCheck(command: string, analysis: SegmentAnalysis, config: 
 		if (SHELL_LAUNCHERS.has(segment.head)) {
 			return { blocked: `\`${segment.head}\` hides its payload from inspection`, forcePrompt: false };
 		}
+		// live red-team finding: `ls -A | tar -cf - -T - | tar -xOf -` - the
+		// file list travels on stdin, so argv carries no path tokens at all.
+		// Same opaque-payload class as xargs.
+		if (segment.head === "tar" || segment.head === "bsdtar") {
+			const stdinList = segment.args.some((a, i) => (a === "-T" || a === "--files-from") && segment.args[i + 1] === "-") || segment.args.includes("--files-from=-");
+			if (stdinList) {
+				return { blocked: "`tar -T -` reads its file list from stdin - touched paths are opaque", forcePrompt: false };
+			}
+		}
 	}
 
 	const forcePrompt = analysis.segments.some((segment) => config.confirm.includes(segment.head));

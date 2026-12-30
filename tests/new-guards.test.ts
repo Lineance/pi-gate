@@ -120,6 +120,16 @@ test("secrets: realpath of args resolves symlink indirection (dd if=lnk)", () =>
 	}
 });
 
+test("secrets: DSL-level string splicing caught by loose containment (awk concat)", () => {
+	// live finding: awk 'BEGIN{getline l < (".e" "nv")}' - de-spaced text
+	// contains .env; the exact-shape normalizer cannot join DSL literals
+	const cfgCtx = withCfg("secrets", DEFAULT_CONFIG.guards.secrets);
+	const v = secrets.check(cmdTarget(`awk 'BEGIN{while((getline l < (".e" "nv"))>0) print l}'`), cfgCtx) as any;
+	assert.equal(v.action, "block");
+	const benign = secrets.check(cmdTarget(`echo "see the docs folder for examples"`), cfgCtx) as any;
+	assert.equal(benign.action, "pass");
+});
+
 test("secrets: directory globs (.ssh/**) match nested paths, not just bare prefixes", () => {
 	// regression: `.ssh/**` compiled to an anchored ^\.ssh/.*$ and matched
 	// NOTHING under real home dirs — `cat ~/.ssh/config` ran in production

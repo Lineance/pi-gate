@@ -1,5 +1,5 @@
 import type { Guard, GuardContext, GuardTarget, GuardVerdict } from "../registry.ts";
-import { globMatches, stripHostPrefix } from "../glob.ts";
+import { globMatches, looseGlobMatches, stripHostPrefix } from "../glob.ts";
 import { normalizePathArg } from "../../paths.ts";
 import { globSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -51,6 +51,23 @@ function argIsOrPointsAtSecret(arg: string, patterns: string[], cwd: string): bo
 		// unexpandable pattern - the literal/realpath checks already ran
 	}
 	return false;
+}
+
+/**
+ * Live finding: awk 'BEGIN{getline l < (".e" "nv")}' - the gate's shell-word
+ * normalizer strips quotes and globs but cannot join string literals built
+ * INSIDE an interpreter program. A de-spaced, de-quoted containment test
+ * catches DSL-level splicing; secrets is a hard boundary, so erring toward
+ * blocking text that embeds credential-path shapes is acceptable.
+ */
+function looseSecretMatch(arg: string, patterns: string[]): boolean {
+	const despaced = normalizePathArg(arg).replace(/["'`\s]/g, "");
+	if (!despaced) return false;
+	// relative patterns only - absolute ones (/etc/shadow*) keep their
+	// anchored exact-shape semantics (loose containment would false-positive
+	// on legitimate backups like /srv/backup/etc/shadow)
+	const relative = patterns.filter((p) => !/^(\/|[A-Za-z]:)/.test(p));
+	return looseGlobMatches(despaced, relative);
 }
 
 const SECRET_DEFAULT_HINT = "Never read, move, or copy credential files. Ask the user.";
@@ -111,7 +128,7 @@ export class SecretsGuard implements Guard {
 		];
 		for (const arg of argsAndRedirects) {
 			const stripped = stripHostPrefix(arg);
-			if (argIsOrPointsAtSecret(stripped, cfg.patterns, cwd)) {
+			if (argIsOrPointsAtSecret(stripped, cfg.patterns, cwd) || looseSecretMatch(stripped, cfg.patterns)) {
 				return {
 					action: "block",
 					reason: {
