@@ -14,7 +14,10 @@ export interface SelfConfigSection {
  * host prefix, so remote gate configs (`ssh_edit rasp:/home/x/.pi/gate.json`)
  * get the same protection as the local one.
  */
-const GATE_OWNED_FILE_RE = /(?:^|\/)(gate\.json|gate-trust\.json|gate-audit\.log|ssh-policy\.json)$/i;
+const GATE_OWNED_FILE_RE =
+	process.platform === "win32"
+		? /(?:^|[\\/])(gate\.json|gate-trust\.json|gate-audit\.log|ssh-policy\.json)$/i
+		: /(?:^|\/)(gate\.json|gate-trust\.json|gate-audit\.log|ssh-policy\.json)$/;
 
 const PATH_PARAM_KEYS = ["path", "file", "target_path", "filepath", "filename", "glob"];
 
