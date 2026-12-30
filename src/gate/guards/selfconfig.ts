@@ -1,4 +1,5 @@
 import type { Guard, GuardContext, GuardTarget, GuardVerdict } from "../registry.ts";
+import { stripHostPrefix } from "../glob.ts";
 import { isAbsolutePathArg, normalizePathArg } from "../../paths.ts";
 import { resolve } from "node:path";
 import { homedir } from "node:os";
@@ -7,6 +8,13 @@ import { expandTildePath } from "../../paths.ts";
 export interface SelfConfigSection {
 	enabled: boolean;
 }
+
+/**
+ * Gate-owned FILENAMES - matched on the final path segment regardless of
+ * host prefix, so remote gate configs (`ssh_edit rasp:/home/x/.pi/gate.json`)
+ * get the same protection as the local one.
+ */
+const GATE_OWNED_FILE_RE = /(?:^|\/)(gate\.json|gate-trust\.json|gate-audit\.log|ssh-policy\.json)$/i;
 
 const PATH_PARAM_KEYS = ["path", "file", "target_path", "filepath", "filename", "glob"];
 
@@ -102,6 +110,20 @@ export class SelfConfigGuard implements Guard {
 			for (const key of PATH_PARAM_KEYS) {
 				const v = input[key];
 				if (typeof v === "string" && v.length > 0) {
+					// gate-owned filenames are protected on ANY host (remote
+					// gate configs must not be rewritten over ssh either)
+					const bare = normalizePathArg(stripHostPrefix(v));
+					if (GATE_OWNED_FILE_RE.test(bare)) {
+						return {
+							action: "block",
+							reason: {
+								guard: this.id,
+								title: this.label,
+								violation: `\`${bare}\` is a protected gate file (write via \`${target.toolName}\`)`,
+								hint: "Use the gate_policy tool to change policy. It previews and asks the user.",
+							},
+						};
+					}
 					const verdict = checkCandidate(v, target.toolName);
 					if (verdict) return verdict;
 				}
