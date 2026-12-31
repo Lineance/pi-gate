@@ -56,9 +56,16 @@ export function buildRuleBullets(config: GateConfig): string[] {
 	return bullets;
 }
 
-/** One-line live on/off note appended by the context hook on state changes. */
-export function gateStateNote(enabled: boolean, rulesCount: number): string {
-	if (!enabled) return "Gate is OFF - the command restrictions in <rules> are NOT enforced this turn.";
+/** One-line live on/off note appended by the context hook while OFF/fail-closed. */
+export function gateStateNote(state: "on" | "off" | "fail-closed", rulesCount: number): string {
+	if (state === "off") {
+		return rulesCount > 0
+			? "Gate is OFF - the command restrictions in <rules> are NOT enforced this turn."
+			: "Gate is OFF - no command restrictions this turn.";
+	}
+	if (state === "fail-closed") {
+		return "Gate is ON but FAIL-CLOSED - tool calls are blocked until the guard recovers.";
+	}
 	return rulesCount > 0
 		? `Gate is ON - ${rulesCount} command restrictions are enforced (see <rules>).`
 		: "Gate is ON - command restrictions are enforced (none frozen in <rules>).";

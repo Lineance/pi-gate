@@ -60,12 +60,32 @@ test("bullets: custom text overrides, split per line", () => {
 	assert.deepEqual(bullets, ["First custom rule", "Second custom rule"]);
 });
 
+test("bullets: all guards enabled stays at the 6-line cap", () => {
+	const all: Record<string, unknown> = {};
+	for (const key of ["chain", "nested", "allowlist", "ssh", "path", "secrets", "writeScope", "interactive", "danger", "git", "selfConfig"]) {
+		all[key] = { enabled: true };
+	}
+	const bullets = buildRuleBullets(cfgWith(all));
+	assert.equal(bullets.length, 6, "template cap: 6 themed lines with all 11 guards on");
+	assert.match(bullets[1], /Only allowlisted commands may run; no deny-listed destructive operations/);
+	assert.match(bullets[2], /keep every write inside the configured write scopes/);
+});
+
+test("bullets: surviving clause is capitalized when its partner is off", () => {
+	const bullets = buildRuleBullets(cfgWith({ chain: { enabled: false, mode: "off", allowPipes: true, allowArithmetic: false, allowHeredoc: false } }));
+	const nested = bullets.find((b) => /interpreter one-liners/.test(b));
+	assert.ok(nested, "nested clause survives");
+	assert.ok(nested.startsWith("No interpreter one-liners"), `capitalized, got: ${nested}`);
+});
+
 // ---------- live on/off state note ----------
 
-test("state note: on with rules, on without rules, off", () => {
-	assert.match(gateStateNote(true, 6), /Gate is ON - 6 command restrictions are enforced/);
-	assert.match(gateStateNote(true, 0), /none frozen in <rules>/);
-	assert.match(gateStateNote(false, 6), /Gate is OFF - the command restrictions in <rules> are NOT enforced/);
+test("state note: on with rules, on without rules, off with/without rules, fail-closed", () => {
+	assert.match(gateStateNote("on", 6), /Gate is ON - 6 command restrictions are enforced/);
+	assert.match(gateStateNote("on", 0), /none frozen in <rules>/);
+	assert.match(gateStateNote("off", 6), /Gate is OFF - the command restrictions in <rules> are NOT enforced/);
+	assert.equal(gateStateNote("off", 0), "Gate is OFF - no command restrictions this turn.");
+	assert.match(gateStateNote("fail-closed", 6), /FAIL-CLOSED - tool calls are blocked/);
 });
 
 // ---------- per-session snapshot semantics ----------

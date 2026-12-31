@@ -73,8 +73,6 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 	let sessionConfig: GateConfig = DEFAULT_CONFIG;
 	/** Rule bullets frozen at session start (prompt-cache stability). */
 	let frozenRules: string[] = [];
-	/** Last on/off state announced via the context hook (undefined = never). */
-	let announcedGateState: string | undefined;
 
 	/** Rebuild the session-effective config from disk config + runtime toggles + rulebooks. */
 	function rebuildSessionConfig(): void {
@@ -321,7 +319,6 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 		retryGuard.reset();
 		// rules are frozen per session - never carry stale bullets across
 		frozenRules = [];
-		announcedGateState = undefined;
 		try {
 			const flagDir = String((pi as any).getFlag?.("gate-config") ?? "").trim();
 			if (flagDir) {
@@ -373,17 +370,16 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 		return { systemPromptOptions: { promptGuidelines: frozenRules } };
 	});
 
-	// On/off state rides as an appended system message, never the prompt:
-	// transitions are low-frequency, so announce each one (including the
-	// first turn of a session) and stay quiet otherwise.
 	pi.on("context", (event: any) => {
-		const state = gateEnabled ? "on" : "off";
-		if (announcedGateState === state) return undefined;
-		announcedGateState = state;
+		// While OFF, EVERY request carries the disclaimer: the frozen <rules>
+		// bullets persist and would otherwise read as still-enforced. While ON,
+		// the bullets themselves are the persistent signal - no message needed.
+		if (gateEnabled) return undefined;
+		const state = guardHealthy ? "off" : "fail-closed";
 		return {
 			messages: [
 				...event.messages,
-				{ role: "system", content: gateStateNote(gateEnabled, frozenRules.length), timestamp: Date.now() },
+				{ role: "system", content: gateStateNote(state, frozenRules.length), timestamp: Date.now() },
 			],
 		};
 	});
@@ -393,7 +389,6 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 			approvalGate.clearSession();
 			downgradeMemo.clear();
 			retryGuard.reset();
-			announcedGateState = undefined;
 		});
 	}
 
