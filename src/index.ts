@@ -366,8 +366,11 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 		// session config changes never rewrite the system prompt, and neither
 		// does the on/off toggle: bullets stay for the whole session and the
 		// context hook reports the live on/off state as a message instead.
+		// NOTE: assign in place on event.systemPromptOptions - the runner only
+		// reads result.systemPrompt/result.message from handler return values,
+		// a returned systemPromptOptions object is silently ignored.
 		if (!frozenRules.length) return undefined;
-		return { systemPromptOptions: { promptGuidelines: frozenRules } };
+		event.systemPromptOptions.promptGuidelines = frozenRules;
 	});
 
 	pi.on("context", (event: any) => {
