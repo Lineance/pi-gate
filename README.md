@@ -149,7 +149,9 @@ Every enabled guard contributes its own one-line fragment to the system prompt; 
 ```
 
 - `guards.chain` off → the single-command rule disappears; everything off → zero injection.
-- `promptRules.mode: "off"` disables injection entirely; `promptRules.text` overrides the whole composition with your own rulebook-style text.
+- Rules register into pi's NATIVE `<rules>` section via `systemPromptOptions.promptGuidelines` (minimal one-line bullets, no prefix).
+- **Frozen per session**: bullets are computed once at session start and snapshotted (`gate-rules-state.json`, keyed by session file); resume/fork inherits the originating snapshot; mid-session config changes, panel toggles, and gate_policy patches never rewrite the prompt (prompt-cache stability). A genuinely new session recomputes.
+- `promptRules.mode: "off"` disables injection entirely (frozen as none); `promptRules.text` overrides the composition with your own lines (one bullet per line).
 - Enforcement does not depend on prompts — guards are hard; prompts just teach the agent to comply on the first try.
 
 ## Security profiles
