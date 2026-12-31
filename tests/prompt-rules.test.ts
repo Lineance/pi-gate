@@ -1,0 +1,153 @@
+/**
+ * Prompt rules: minimal per-guard bullets registered into pi's native
+ * <rules> section, plus the per-session freeze snapshot semantics.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import {
+	buildRuleBullets,
+	loadRulesSnapshot,
+	resolveSessionRules,
+	saveRulesSnapshot,
+} from "../src/prompt/prompt-rules.ts";
+import { DEFAULT_CONFIG } from "../src/config.ts";
+
+function cfgWith(guardOverrides: Record<string, unknown> = {}, promptRules: Record<string, unknown> = {}): any {
+	return {
+		...DEFAULT_CONFIG,
+		promptRules: { ...DEFAULT_CONFIG.promptRules, ...promptRules },
+		guards: { ...DEFAULT_CONFIG.guards, ...guardOverrides },
+	} as any;
+}
+
+// ---------- buildRuleBullets ----------
+
+test("bullets: one minimal imperative line per enabled guard, no prefixes", () => {
+	const bullets = buildRuleBullets(DEFAULT_CONFIG);
+	assert.equal(bullets.length, 9, "11 guards - allowlist/writeScope off by default = 9 bullets");
+	assert.ok(bullets.every((b) => !b.startsWith("gate:")), "no gate: prefix");
+	assert.ok(bullets.every((b) => b.length > 0 && b.length < 80), "each bullet is a short single line");
+	assert.ok(bullets.some((b) => /one command per tool call/i.test(b)), "chain rule present");
+	assert.ok(bullets.some((b) => /credential files/i.test(b)), "secrets rule present");
+	assert.ok(bullets.some((b) => /protected branches/i.test(b)), "git rule present");
+});
+
+test("bullets: disabled guards contribute nothing", () => {
+	const cfg = cfgWith({
+		chain: { enabled: false, mode: "off", allowPipes: true, allowArithmetic: false, allowHeredoc: false },
+		secrets: { enabled: false, patterns: [], commandArgs: true },
+	});
+	const bullets = buildRuleBullets(cfg);
+	assert.ok(!bullets.some((b) => /one command per tool call/i.test(b)), "chain off -> no chain bullet");
+	assert.ok(!bullets.some((b) => /credential files/i.test(b)), "secrets off -> no secrets bullet");
+});
+
+test("bullets: mode off yields empty (frozen as none)", () => {
+	assert.deepEqual(buildRuleBullets(cfgWith({}, { mode: "off" })), []);
+});
+
+test("bullets: custom text overrides, split per line", () => {
+	const bullets = buildRuleBullets(cfgWith({}, { mode: "auto", text: "First custom rule\n\n- Second custom rule\n" }));
+	assert.deepEqual(bullets, ["First custom rule", "Second custom rule"]);
+});
+
+// ---------- per-session snapshot semantics ----------
+
+function harness() {
+	const dir = mkdtempSync(join(tmpdir(), "gate-rules-"));
+	const statePath = join(dir, "gate-rules-state.json");
+	return {
+		statePath,
+		clean: () => rmSync(dir, { recursive: true, force: true }),
+		read: () => {
+			try {
+				return JSON.parse(readFileSync(statePath, "utf-8")) as Record<string, { rules: string[] }>;
+			} catch {
+				return {};
+			}
+		},
+	};
+}
+
+test("resolve: startup computes from config and persists under the session key", () => {
+	const h = harness();
+	const rules = resolveSessionRules({ reason: "startup", currentSessionFile: "/s/s1.jsonl", config: DEFAULT_CONFIG, statePath: h.statePath });
+	assert.equal(rules.length, 9);
+	const raw = (() => { try { return readFileSync(h.statePath, "utf-8"); } catch (e) { return `READ-ERR: ${(e as Error).message}`; } })();
+	const reloaded = loadRulesSnapshot(h.statePath, "s1.jsonl");
+	assert.deepEqual(reloaded, rules);
+	h.clean();
+});
+
+test("resolve: resume inherits the originating session's snapshot", () => {
+	const h = harness();
+	saveRulesSnapshot(h.statePath, "old.jsonl", ["frozen rule one", "frozen rule two"]);
+	const rules = resolveSessionRules({
+		reason: "resume",
+		currentSessionFile: "/s/old.jsonl",
+		previousSessionFile: "/s/old.jsonl",
+		config: DEFAULT_CONFIG,
+		statePath: h.statePath,
+	});
+	assert.deepEqual(rules, ["frozen rule one", "frozen rule two"]);
+	h.clean();
+});
+
+test("resolve: fork inherits the SOURCE snapshot under the new session key", () => {
+	const h = harness();
+	saveRulesSnapshot(h.statePath, "source.jsonl", ["a", "b"]);
+	const rules = resolveSessionRules({
+		reason: "fork",
+		currentSessionFile: "/s/forked.jsonl",
+		previousSessionFile: "/s/source.jsonl",
+		config: DEFAULT_CONFIG,
+		statePath: h.statePath,
+	});
+	assert.deepEqual(rules, ["a", "b"]);
+	assert.deepEqual(loadRulesSnapshot(h.statePath, "forked.jsonl"), ["a", "b"], "inherited snapshot persisted for the fork");
+	h.clean();
+});
+
+test("resolve: missing snapshot degrades to compute + persist", () => {
+	const h = harness();
+	const rules = resolveSessionRules({
+		reason: "resume",
+		currentSessionFile: "/s/old.jsonl",
+		previousSessionFile: "/s/ancient.jsonl",
+		config: DEFAULT_CONFIG,
+		statePath: h.statePath,
+	});
+	assert.equal(rules.length, 9);
+	const reloaded = loadRulesSnapshot(h.statePath, "old.jsonl");
+	assert.deepEqual(reloaded, rules);
+	h.clean();
+});
+
+test("resolve: reload keeps the session's existing snapshot", () => {
+	const h = harness();
+	saveRulesSnapshot(h.statePath, "s1.jsonl", ["frozen"]);
+	const rules = resolveSessionRules({ reason: "reload", currentSessionFile: "/s/s1.jsonl", config: DEFAULT_CONFIG, statePath: h.statePath });
+	assert.deepEqual(rules, ["frozen"]);
+	h.clean();
+});
+
+test("resolve: no session file (print mode) computes without persisting", () => {
+	const h = harness();
+	const rules = resolveSessionRules({ reason: "startup", config: DEFAULT_CONFIG, statePath: h.statePath });
+	assert.equal(rules.length, 9);
+	assert.equal(Object.keys(h.read()).length, 0, "nothing persisted without a session key");
+	h.clean();
+});
+
+test("snapshot store: prunes beyond 300 entries", () => {
+	const h = harness();
+	for (let i = 0; i < 305; i++) saveRulesSnapshot(h.statePath, `k${String(i).padStart(4, "0")}.jsonl`, ["r"]);
+	const snapshot = JSON.parse(readFileSync(h.statePath, "utf-8"));
+	assert.ok(Object.keys(snapshot).length <= 300);
+	assert.ok(snapshot["k0304.jsonl"], "newest kept");
+	assert.ok(!snapshot["k0000.jsonl"], "oldest pruned");
+	h.clean();
+});

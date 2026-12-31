@@ -11,13 +11,14 @@ import {
 	projectConfigPath,
 	readConfigFile,
 	validateConfig,
+	rulesStatePath,
 	type AllowlistRule,
 	type GateConfig,
 	type GateProfile,
 	type ToolPolicy,
 } from "./config.ts";
 import { assertRulebook, runRulebookFixtureTests, rulebookSha256, type Rulebook } from "./policy/rulebook.ts";
-import { composePromptRules } from "./prompt/prompt-rules.ts";
+import { buildRuleBullets, resolveSessionRules } from "./prompt/prompt-rules.ts";
 import { registerGateCommand } from "./commands/gate.ts";
 import { createApprovalGate } from "./gate/approval-gate.ts";
 import { chainGuard } from "./gate/chain-guard.ts";
@@ -70,6 +71,8 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 	let rulebookRules: AllowlistRule[] = [];
 	let loadedRulebooks: Array<{ name: string; file: string; sha: string; rules: number }> = [];
 	let sessionConfig: GateConfig = DEFAULT_CONFIG;
+	/** Rule bullets frozen at session start (prompt-cache stability). */
+	let frozenRules: string[] = [];
 
 	/** Rebuild the session-effective config from disk config + runtime toggles + rulebooks. */
 	function rebuildSessionConfig(): void {
@@ -158,7 +161,7 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 	};
 
 	const protectedPaths = (): string[] => {
-		const list: string[] = [activeGlobalFile(), getTrustPath(), auditPath];
+		const list: string[] = [activeGlobalFile(), getTrustPath(), auditPath, rulesStatePath()];
 		if (paths) {
 			list.push(paths.globalPath, paths.projectPath, ...paths.legacyGlobalPaths, ...paths.legacyProjectPaths);
 			list.push(projectConfigPath(paths.projectRoot));
@@ -310,7 +313,7 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 		default: "",
 	});
 
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		approvalGate.clearSession();
 		downgradeMemo.clear();
 		retryGuard.reset();
@@ -329,6 +332,20 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 			guardHealthy = true;
 			healthDetail = "ok";
 			refreshGateStatus(ctx.ui);
+			// Freeze the rule bullets for this session's lifetime (prompt-cache
+			// stability): resume/fork inherits the originating snapshot, startup/
+			// new computes from the config as of now, reload keeps what exists.
+			// Gate disabled at start freezes as NO rules (nothing is enforced).
+			const sessionFile = (ctx as { sessionManager?: { getSessionFile?: () => string | undefined } }).sessionManager?.getSessionFile?.();
+			frozenRules = config.enabled
+				? resolveSessionRules({
+					reason: event.reason,
+					currentSessionFile: sessionFile,
+					previousSessionFile: (event as { previousSessionFile?: string }).previousSessionFile,
+					config,
+					statePath: rulesStatePath(),
+				})
+				: [];
 		} catch (e) {
 			guardHealthy = false;
 			healthDetail = e instanceof Error ? e.message : String(e);
@@ -340,10 +357,10 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 	pi.on("before_agent_start", async (event: any) => {
 		// New user message: retry halt and counter reset here.
 		retryGuard.onUserTurn();
-		if (!gateEnabled || !config.promptRules.enabled) return undefined;
-		const rules = buildPromptRules(config);
-		if (!rules) return undefined;
-		return { systemPrompt: `${event.systemPrompt}\n\n${rules}` };
+		// Rules are FROZEN at session start (prompt-cache stability) - mid-
+		// session config changes never rewrite the system prompt.
+		if (!gateEnabled || !frozenRules.length) return undefined;
+		return { systemPromptOptions: { promptGuidelines: frozenRules } };
 	});
 
 	for (const boundary of ["session_before_switch", "session_switch", "session_fork"] as const) {

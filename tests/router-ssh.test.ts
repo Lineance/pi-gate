@@ -73,6 +73,32 @@ test("execution channel stands down when no ssh tool is registered", async () =>
 	assert.equal(v.action, "pass");
 });
 
+test("transfer stand-down: uncertain parse with allowed scp passes SshGuard (live finding)", async () => {
+	// regression: this exact operator command was blocked - analyzeSegments
+	// marked it uncertain (\$? in the trailing echo) and the legacy fallback
+	// matcher is transfer-blind (scp matches the ssh-family keyword set)
+	const cmd = 'scp "/d/MainFolder/Desktop/数字逻辑与计算机组成原理/PPT/DL&CO第2章.pdf" "rasp:/tmp/_scptest.pdf" && ls -la /tmp/_scptest.pdf 2>/dev/null; echo "local_exit=$?"';
+	assert.equal(analyzeSegments(cmd).uncertain, true, "precondition: parse is uncertain");
+	const v = await verdict(cmd);
+	assert.equal(v.action, "pass", "allowed transfer stands down under uncertain parse");
+});
+
+test("transfer stand-down: execution channel still blocks under uncertain parse", async () => {
+	const cmd = "echo $?; ssh user@host x";
+	assert.equal(analyzeSegments(cmd).uncertain, true, "precondition: parse is uncertain");
+	const v = await verdict(cmd);
+	assert.equal(v.action, "block");
+});
+
+test("transfer stand-down: transfer=block still blocks uncertain scp", async () => {
+	const cfg = { ...DEFAULT_CONFIG, guards: { ...DEFAULT_CONFIG.guards, ssh: { ...DEFAULT_CONFIG.guards.ssh, transfer: "block" as const } } };
+	const cmd = "echo $?; scp /tmp/a host:/tmp/b";
+	const gctx = { config: cfg, getActiveTools: () => ["ssh_bash"], audit: async () => {} } as any;
+	const t = { kind: "command" as const, toolName: "bash", domain: "local" as const, command: cmd, segments: analyzeSegments(cmd), chain: null };
+	const v = await guard.check(t, gctx) as any;
+	assert.equal(v.action, "block");
+});
+
 test("sftp blocked (interactive transfer)", async () => {
 	const v = await verdict("sftp user@host");
 	assert.equal(v.action, "block");

@@ -242,6 +242,15 @@ export function globalConfigPath(): string {
 	return join(resolveAgentDir(), "gate.json");
 }
 
+/**
+ * Per-session rules snapshot state (gate-rules-state.json): keys are session
+ * file names, values are the frozen rule bullets computed at session start.
+ * Protected by SelfConfigGuard like every other gate-owned file.
+ */
+export function rulesStatePath(): string {
+	return join(resolveAgentDir(), "gate-rules-state.json");
+}
+
 export function projectConfigPath(projectRoot: string): string {
 	return join(projectRoot, ".pi", "gate.json");
 }
