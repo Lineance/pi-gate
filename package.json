@@ -1,6 +1,6 @@
 {
   "name": "@laboon85/pi-gate",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Policy gate for pi coding agent: pure approval/guard layer over bash & ssh tools. Zero execution capability.",
   "keywords": [
     "approval",
