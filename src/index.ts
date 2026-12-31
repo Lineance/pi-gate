@@ -18,7 +18,7 @@ import {
 	type ToolPolicy,
 } from "./config.ts";
 import { assertRulebook, runRulebookFixtureTests, rulebookSha256, type Rulebook } from "./policy/rulebook.ts";
-import { buildRuleBullets, resolveSessionRules } from "./prompt/prompt-rules.ts";
+import { buildRuleBullets, gateStateNote, resolveSessionRules } from "./prompt/prompt-rules.ts";
 import { registerGateCommand } from "./commands/gate.ts";
 import { createApprovalGate } from "./gate/approval-gate.ts";
 import { chainGuard } from "./gate/chain-guard.ts";
@@ -73,6 +73,8 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 	let sessionConfig: GateConfig = DEFAULT_CONFIG;
 	/** Rule bullets frozen at session start (prompt-cache stability). */
 	let frozenRules: string[] = [];
+	/** Last on/off state announced via the context hook (undefined = never). */
+	let announcedGateState: string | undefined;
 
 	/** Rebuild the session-effective config from disk config + runtime toggles + rulebooks. */
 	function rebuildSessionConfig(): void {
@@ -319,6 +321,7 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 		retryGuard.reset();
 		// rules are frozen per session - never carry stale bullets across
 		frozenRules = [];
+		announcedGateState = undefined;
 		try {
 			const flagDir = String((pi as any).getFlag?.("gate-config") ?? "").trim();
 			if (flagDir) {
@@ -363,9 +366,26 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 		// New user message: retry halt and counter reset here.
 		retryGuard.onUserTurn();
 		// Rules are FROZEN at session start (prompt-cache stability) - mid-
-		// session config changes never rewrite the system prompt.
-		if (!gateEnabled || !frozenRules.length) return undefined;
+		// session config changes never rewrite the system prompt, and neither
+		// does the on/off toggle: bullets stay for the whole session and the
+		// context hook reports the live on/off state as a message instead.
+		if (!frozenRules.length) return undefined;
 		return { systemPromptOptions: { promptGuidelines: frozenRules } };
+	});
+
+	// On/off state rides as an appended system message, never the prompt:
+	// transitions are low-frequency, so announce each one (including the
+	// first turn of a session) and stay quiet otherwise.
+	pi.on("context", (event: any) => {
+		const state = gateEnabled ? "on" : "off";
+		if (announcedGateState === state) return undefined;
+		announcedGateState = state;
+		return {
+			messages: [
+				...event.messages,
+				{ role: "system", content: gateStateNote(gateEnabled, frozenRules.length), timestamp: Date.now() },
+			],
+		};
 	});
 
 	for (const boundary of ["session_before_switch", "session_switch", "session_fork"] as const) {
@@ -373,6 +393,7 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 			approvalGate.clearSession();
 			downgradeMemo.clear();
 			retryGuard.reset();
+			announcedGateState = undefined;
 		});
 	}
 

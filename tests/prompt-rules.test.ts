@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
 	buildRuleBullets,
+	gateStateNote,
 	loadRulesSnapshot,
 	resolveSessionRules,
 	saveRulesSnapshot,
@@ -57,6 +58,14 @@ test("bullets: mode off yields empty (frozen as none)", () => {
 test("bullets: custom text overrides, split per line", () => {
 	const bullets = buildRuleBullets(cfgWith({}, { mode: "auto", text: "First custom rule\n\n- Second custom rule\n" }));
 	assert.deepEqual(bullets, ["First custom rule", "Second custom rule"]);
+});
+
+// ---------- live on/off state note ----------
+
+test("state note: on with rules, on without rules, off", () => {
+	assert.match(gateStateNote(true, 6), /Gate is ON - 6 command restrictions are enforced/);
+	assert.match(gateStateNote(true, 0), /none frozen in <rules>/);
+	assert.match(gateStateNote(false, 6), /Gate is OFF - the command restrictions in <rules> are NOT enforced/);
 });
 
 // ---------- per-session snapshot semantics ----------

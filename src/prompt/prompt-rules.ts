@@ -56,6 +56,14 @@ export function buildRuleBullets(config: GateConfig): string[] {
 	return bullets;
 }
 
+/** One-line live on/off note appended by the context hook on state changes. */
+export function gateStateNote(enabled: boolean, rulesCount: number): string {
+	if (!enabled) return "Gate is OFF - the command restrictions in <rules> are NOT enforced this turn.";
+	return rulesCount > 0
+		? `Gate is ON - ${rulesCount} command restrictions are enforced (see <rules>).`
+		: "Gate is ON - command restrictions are enforced (none frozen in <rules>).";
+}
+
 // ---------- per-session rules snapshot (state file) ----------
 
 export interface RulesSnapshotEntry {
