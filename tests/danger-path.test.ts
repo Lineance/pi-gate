@@ -49,7 +49,7 @@ test("danger: nested shell launchers block (anti-smuggling)", async () => {
 
 test("danger: tar reading its file list from stdin is blocked (live finding)", async () => {
 	// live red-team bypass: ls -A | tar -cf - -T - | tar -xOf - | grep FAKE
-	for (const cmd of ["ls -A | tar -cf - -T - | tar -xOf - | grep FAKE", "tar --files-from=- -cf -", "tar -T - -cf out.tar"]) {
+	for (const cmd of ["ls -A | tar -cf - -T - | tar -xOf - | grep FAKE", "tar --files-from=- -cf -", "tar -T - -cf out.tar", "tar -cf x.tar -T /dev/stdin", "tar --files-from=/dev/stdin -cf x.tar", "tar -cf x.tar --files-from /dev/stdin", "tar -cf x.tar -T /proc/self/fd/0"]) {
 		const v = await danger.check(cmdTarget(cmd), ctx()) as any;
 		assert.equal(v.action, "block", `${cmd} should block`);
 	}
@@ -111,6 +111,17 @@ test("path: chmod +x flag is not misread as a relative operand", async () => {
 	assert.equal(ok.action, "pass");
 	const rel = await path.check(cmdTarget("chmod +x ./build.sh"), ctx()) as any;
 	assert.equal(rel.action, "block");
+});
+
+test("path: chmod/chown symbolic and owner specs skipped, paths still checked", async () => {
+	const okSym = await path.check(cmdTarget("chmod ug+rw /tmp/f"), ctx()) as any;
+	assert.equal(okSym.action, "pass");
+	const relSym = await path.check(cmdTarget("chmod ug+rw ./f"), ctx()) as any;
+	assert.equal(relSym.action, "block");
+	const okOwn = await path.check(cmdTarget("chown user:group /tmp/f"), ctx()) as any;
+	assert.equal(okOwn.action, "pass");
+	const relOwn = await path.check(cmdTarget("chown user:group ./f"), ctx()) as any;
+	assert.equal(relOwn.action, "block");
 });
 
 test("path: scp host: prefix stripped before absolute check", async () => {

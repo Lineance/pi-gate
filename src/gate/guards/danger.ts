@@ -57,9 +57,17 @@ export function dangerCheck(command: string, analysis: SegmentAnalysis, config: 
 		// file list travels on stdin, so argv carries no path tokens at all.
 		// Same opaque-payload class as xargs.
 		if (segment.head === "tar" || segment.head === "bsdtar") {
-			const stdinList = segment.args.some((a, i) => (a === "-T" || a === "--files-from") && segment.args[i + 1] === "-") || segment.args.includes("--files-from=-");
-			if (stdinList) {
-				return { blocked: "`tar -T -` reads its file list from stdin - touched paths are opaque", forcePrompt: false };
+			const STDIN_FILE = new Set(["-", "/dev/stdin", "/proc/self/fd/0"]);
+			let stdinList = false;
+			for (let i = 0; i < segment.args.length; i++) {
+				const a = segment.args[i];
+				const attached = /^(--files-from|-T)=(.*)$/.exec(a);
+				if (attached && STDIN_FILE.has(attached[2])) {
+					return { blocked: "`tar -T -` reads its file list from stdin - touched paths are opaque", forcePrompt: false };
+				}
+				if ((a === "-T" || a === "--files-from") && STDIN_FILE.has(segment.args[i + 1] ?? "")) {
+					return { blocked: "`tar -T -` reads its file list from stdin - touched paths are opaque", forcePrompt: false };
+				}
 			}
 		}
 	}

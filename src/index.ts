@@ -317,6 +317,8 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 		approvalGate.clearSession();
 		downgradeMemo.clear();
 		retryGuard.reset();
+		// rules are frozen per session - never carry stale bullets across
+		frozenRules = [];
 		try {
 			const flagDir = String((pi as any).getFlag?.("gate-config") ?? "").trim();
 			if (flagDir) {
@@ -336,13 +338,16 @@ export default async function gateExtension(pi: ExtensionAPI, options?: GateExte
 			// stability): resume/fork inherits the originating snapshot, startup/
 			// new computes from the config as of now, reload keeps what exists.
 			// Gate disabled at start freezes as NO rules (nothing is enforced).
+			// Freeze from the PROFILE-APPLIED effective config (sessionConfig),
+			// so bullets match what is actually enforced (strict/paranoid flips
+			// secrets.enabled and transfer).
 			const sessionFile = (ctx as { sessionManager?: { getSessionFile?: () => string | undefined } }).sessionManager?.getSessionFile?.();
-			frozenRules = config.enabled
+			frozenRules = sessionConfig.enabled
 				? resolveSessionRules({
 					reason: event.reason,
 					currentSessionFile: sessionFile,
 					previousSessionFile: (event as { previousSessionFile?: string }).previousSessionFile,
-					config,
+					config: sessionConfig,
 					statePath: rulesStatePath(),
 				})
 				: [];

@@ -43,7 +43,7 @@ export const DEFAULT_NESTED: NestedSection = {
 		{ head: "perl", flags: ["-e", "-"] },
 		{ head: "ruby", flags: ["-e", "-"] },
 		{ head: "php", flags: ["-r"] },
-		{ head: "Rscript", flags: ["-e"] },
+		{ head: "rscript", flags: ["-e"] },
 		{ head: "osascript", flags: ["-e"] },
 		// Windows: -EncodedCommand/-enc carry opaque base64 payloads; literal
 		// -Command stays text-scannable by SecretsGuard so it is NOT listed
@@ -122,7 +122,7 @@ export class NestedGuard implements Guard {
 		}
 
 		for (const seg of target.segments.segments) {
-			const interpreter = cfg.interpreters.find((it) => it.head === seg.head);
+			const interpreter = cfg.interpreters.find((it) => it.head.toLowerCase() === seg.head);
 			if (interpreter && interpreter.flags.some((f) => seg.args.includes(f))) {
 				return {
 					action: "block",

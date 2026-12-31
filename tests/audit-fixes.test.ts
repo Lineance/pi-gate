@@ -113,6 +113,15 @@ test("C2: relative sed -i blocks", () => {
 	assert.equal(v.action, "block");
 });
 
+test("C2+: find with a deletion verb on gate files blocks (live review finding)", () => {
+	// regression: -delete was not in the fail-closed exec-family set, so
+	// `find .pi -name gate.json -delete` wiped a gate file without gate_policy
+	for (const verb of ["-delete", "-fls out", "-fprint out"]) {
+		const v = selfConfig.check(cmdTarget(`find .pi -name gate.json ${verb}`), fullCtx()) as any;
+		assert.equal(v.action, "block", verb);
+	}
+});
+
 test("C2: backslash-separated candidate resolves (win32; on POSIX it is an ordinary filename)", () => {
 	const v = selfConfig.check({ kind: "tool", toolName: "write", input: { path: "D:\\srv\\proj\\.pi\\gate.json" } }, fullCtx()) as any;
 	if (process.platform === "win32") {

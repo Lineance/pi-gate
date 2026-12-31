@@ -16,8 +16,8 @@ export interface SelfConfigSection {
  */
 const GATE_OWNED_FILE_RE =
 	process.platform === "win32"
-		? /(?:^|[\\/])(gate\.json|gate-trust\.json|gate-audit\.log|ssh-policy\.json)$/i
-		: /(?:^|\/)(gate\.json|gate-trust\.json|gate-audit\.log|ssh-policy\.json)$/;
+		? /(?:^|[\\/])(gate\.json|gate-trust\.json|gate-audit\.log|gate-rules-state\.json|ssh-policy\.json)$/i
+		: /(?:^|\/)(gate\.json|gate-trust\.json|gate-audit\.log|gate-rules-state\.json|ssh-policy\.json)$/;
 
 const PATH_PARAM_KEYS = ["path", "file", "target_path", "filepath", "filename", "glob"];
 
@@ -144,7 +144,10 @@ export class SelfConfigGuard implements Guard {
 			const tee = seg.head === "tee";
 			// C2 fix #3: find with any exec-family flag is a write channel —
 			// fail closed if the scanned tree could touch protected paths.
-			const findExec = seg.head === "find" && seg.args.some((a) => /^-(exec|execdir|ok|okdir)/.test(a));
+			// -delete (and -fls/-fprint*) are write channels too - same fail-
+			// closed treatment as the exec family (live red-team finding:
+			// `find .pi -name gate.json -delete` wiped a gate file)
+			const findExec = seg.head === "find" && seg.args.some((a) => /^-(exec|execdir|ok|okdir|delete|fls|fprint)/.test(a));
 			if (!destructive && !sedInPlace && !tee && !findExec) continue;
 
 			let operandsOnly = false;

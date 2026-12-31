@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { globToRegExp } from "./gate/glob.ts";
 import { resolveAgentDir } from "./paths.ts";
 import type { ChainGuardConfig } from "./gate/chain-guard.ts";
-import type { NestedSection } from "./gate/guards/nested.ts";
+import { DEFAULT_NESTED, type NestedSection } from "./gate/guards/nested.ts";
 
 export type ToolPolicy = "allow" | "gate" | "deny";
 export type ApprovalLevel = "once" | "session" | "project" | "auto";
@@ -154,25 +154,9 @@ export const DEFAULT_CONFIG: GateConfig = {
 	absolutePathTools: ["ssh_write", "ssh_edit"],
 	guards: {
 		chain: { enabled: true, mode: "block", allowPipes: true, allowArithmetic: false, allowHeredoc: false },
-		nested: {
-			enabled: true,
-			mode: "analyze",
-			maxDepth: 5,
-			shellWrappers: [
-				{ head: "bash", payloadFlag: "-c" },
-				{ head: "sh", payloadFlag: "-c" },
-				{ head: "dash", payloadFlag: "-c" },
-				{ head: "zsh", payloadFlag: "-c" },
-				{ head: "ksh", payloadFlag: "-c" },
-			],
-			interpreters: [
-				{ head: "python", flags: ["-c"] },
-				{ head: "python3", flags: ["-c"] },
-				{ head: "node", flags: ["-e", "--eval"] },
-				{ head: "perl", flags: ["-e"] },
-				{ head: "ruby", flags: ["-e"] },
-			],
-		},
+		// single source of truth: nested.ts DEFAULT_NESTED (incl. the full
+		// interpreter list - powershell/php/rscript/osascript + stdin "-")
+		nested: { ...DEFAULT_NESTED },
 		allowlist: { enabled: false, allow: [], allowWrapped: false },
 		ssh: {
 			enabled: true,

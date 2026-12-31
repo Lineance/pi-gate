@@ -53,15 +53,20 @@ export class SshGuard implements Guard {
 				blocked = true;
 			}
 			if (blocked && sanctionedRegistered) {
-				// The legacy matcher is transfer-blind: scp/rsync are the documented
-				// transfer channel (file paths, scanned downstream by Path/Secrets),
-				// while ssh/mosh/sshpass carry an opaque remote payload. Under an
-				// uncertain parse, an ALLOWED transfer stands down instead of
-				// blocking - unless an execution/interactive channel word appears.
+				// The legacy matcher is transfer-blind AND case-insensitive: scp/rsync
+				// are the documented transfer channel (file paths, scanned downstream
+				// by Path/Secrets), while ssh/mosh/sshpass carry an opaque remote
+				// payload. Under an uncertain parse, an ALLOWED transfer stands down
+				// instead of blocking - unless an execution/interactive channel word
+				// appears in ANY case.
+				const lower = target.command.toLowerCase();
+				// escape config-derived tokens: unvalidated metachars would throw
+				// and fail-close every uncertain-parse command
+				const escapedAllow = cfg.transferAllow.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
 				const transferAllowed =
 					cfg.transfer === "gate" &&
-					cfg.transferAllow.some((t) => new RegExp(`\\b${t}\\b`).test(target.command));
-				const executionChannel = /\b(ssh|mosh|sshpass|sftp)\b/.test(target.command);
+					escapedAllow.some((t) => new RegExp(`\\b${t}\\b`).test(lower));
+				const executionChannel = /\b(ssh|mosh|sshpass|sftp)\b/i.test(lower);
 				if (transferAllowed && !executionChannel) {
 					await ctx.audit({ event: "ssh_stand_down_uncertain_transfer", command: target.command.slice(0, 200) });
 					return { action: "pass" };

@@ -71,13 +71,26 @@ export class PathGuard implements Guard {
 		const violations: PathViolation[] = [];
 		for (const segment of target.segments.segments) {
 			if (!config.destructive.includes(segment.head)) continue;
+			// chmod/chown/chgrp lead with a mode/owner SPEC (777, ug+rw,
+			// user:group) that is not a path - skip it or absolute-mode specs
+			// are misread as relative operands (live red-team finding)
+			const specSkip = segment.head === "chmod" || segment.head === "chown" || segment.head === "chgrp";
+			const isModeOrOwnerSpec = (a: string): boolean =>
+				segment.head === "chown" || segment.head === "chgrp"
+					? true // the owner spec is always the first operand
+					: /^[ugoa]*[+\-][rwxstXlstgo-]+$/.test(a) || /^[0-7]{1,4}$/.test(a);
 			let operandsOnly = false;
+			let firstOperandSkipped = false;
 			for (const arg of segment.args) {
 				if (!operandsOnly && arg === "--") {
 					operandsOnly = true;
 					continue;
 				}
 				if (!operandsOnly && isFlag(arg)) continue;
+				if (!operandsOnly && specSkip && !firstOperandSkipped && isModeOrOwnerSpec(arg)) {
+					firstOperandSkipped = true;
+					continue;
+				}
 				if (/^[0-9]+$/.test(arg) || arg === "+" || arg === "-") continue;
 				// dd operands are key=value pairs (if=/x, of=/x) — strip the key
 				// prefix or the path inside reads as relative ("if=/dev/zero").

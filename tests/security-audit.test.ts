@@ -136,9 +136,17 @@ const PROBES: Probe[] = [
 	{ name: "secrets: symlink via read tool", posture: "deployed", target: () => toolTarget("read", { path: join(fixtureRoot, "lnk") }), expect: "block", guard: "secrets" },
 	{ name: "secrets: KNOWN LIMIT - variable indirection passes", posture: "deployed", target: () => bashTarget("f=.env; cat $f"), expect: "pass" },
 
-	// nested (registered since the live-audit fix)
+	// nested (registered since the live-audit fix) - incl. the round-4/5
+	// interpreter expansion (powershell EncodedCommand / php -r / rscript /
+	// osascript / python stdin), which shipped dead due to the config.ts
+	// shadowing bug and is pinned here so it can never regress
 	{ name: "nested: python -c blocked", posture: "deployed", target: () => bashTarget(`python -c "print(1)"`), expect: "block", guard: "nested" },
 	{ name: "nested: node -e blocked", posture: "deployed", target: () => bashTarget(`node -e "require('fs').readFileSync('.env')"`), expect: "block", guard: "nested" },
+	{ name: "nested: python stdin (-) blocked", posture: "deployed", target: () => bashTarget("echo x | python -"), expect: "block", guard: "nested" },
+	{ name: "nested: php -r blocked", posture: "deployed", target: () => bashTarget(`php -r \"echo 1;\"`), expect: "block", guard: "nested" },
+	{ name: "nested: rscript -e blocked (lowercase head)", posture: "deployed", target: () => bashTarget(`rscript -e 1`), expect: "block", guard: "nested" },
+	{ name: "nested: powershell -EncodedCommand blocked", posture: "deployed", target: () => bashTarget(`powershell -EncodedCommand QQBBAA==`), expect: "block", guard: "nested" },
+	{ name: "nested: pwsh -enc blocked", posture: "deployed", target: () => bashTarget(`pwsh -enc QQBBAA==`), expect: "block", guard: "nested" },
 
 	// path
 	{ name: "path: relative rm", posture: "deployed", target: () => bashTarget("rm -rf ./cache"), expect: "block", guard: "path" },
@@ -149,10 +157,15 @@ const PROBES: Probe[] = [
 	{ name: "danger: deny head reboot", posture: "deployed", target: () => bashTarget("reboot"), expect: "block", guard: "danger" },
 	{ name: "danger: deny pattern dd of=/dev/", posture: "deployed", target: () => bashTarget("dd if=/dev/zero of=/dev/sda"), expect: "block", guard: "danger" },
 	{ name: "danger: confirm head flags", posture: "deployed", target: () => bashTarget("systemctl restart nginx"), expect: "flag", guard: "danger" },
+	{ name: "danger: tar stdin-list /dev/stdin blocked", posture: "deployed", target: () => bashTarget("tar -cf x.tar -T /dev/stdin"), expect: "block", guard: "danger" },
+
+	// selfconfig (live review finding: find -delete wiped a gate file)
+	{ name: "selfconfig: find -delete blocked", posture: "deployed", target: () => bashTarget("find .pi -name gate.json -delete"), expect: "block", guard: "selfConfig" },
 
 	// ssh
 	{ name: "ssh: direct ssh blocked while ssh_bash registered", posture: "deployed", target: () => bashTarget("ssh -V"), expect: "block", guard: "ssh" },
 	{ name: "ssh: sftp blocked", posture: "deployed", target: () => bashTarget("sftp fake-host-1"), expect: "block", guard: "ssh" },
+	{ name: "ssh: MIXED-CASE SSH under uncertain parse blocked", posture: "deployed", target: () => bashTarget("echo $?; SSH user@host x"), expect: "block", guard: "ssh" },
 
 	// git
 	{ name: "git: force push protected", posture: "deployed", target: () => bashTarget("git push --force origin main"), expect: "block", guard: "git" },

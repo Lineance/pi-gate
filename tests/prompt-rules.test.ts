@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -82,17 +82,46 @@ test("resolve: startup computes from config and persists under the session key",
 	h.clean();
 });
 
-test("resolve: resume inherits the originating session's snapshot", () => {
+test("resolve: resume keeps the resumed session's OWN snapshot (never clobbered)", () => {
+	// pi sets previousSessionFile to the DEPARTED session on resume - the
+	// resumed session's own frozen bullets must survive untouched
 	const h = harness();
-	saveRulesSnapshot(h.statePath, "old.jsonl", ["frozen rule one", "frozen rule two"]);
+	saveRulesSnapshot(h.statePath, "current.jsonl", ["current-rules"]);
+	saveRulesSnapshot(h.statePath, "departed.jsonl", ["departed-rules"]);
 	const rules = resolveSessionRules({
 		reason: "resume",
-		currentSessionFile: "/s/old.jsonl",
-		previousSessionFile: "/s/old.jsonl",
+		currentSessionFile: "/s/current.jsonl",
+		previousSessionFile: "/s/departed.jsonl",
 		config: DEFAULT_CONFIG,
 		statePath: h.statePath,
 	});
-	assert.deepEqual(rules, ["frozen rule one", "frozen rule two"]);
+	assert.deepEqual(rules, ["current-rules"]);
+	assert.deepEqual(loadRulesSnapshot(h.statePath, "current.jsonl"), ["current-rules"], "not clobbered by the departed session");
+});
+
+test("resolve: resume without an own snapshot computes fresh", () => {
+	const h = harness();
+	const rules = resolveSessionRules({
+		reason: "resume",
+		currentSessionFile: "/s/current.jsonl",
+		previousSessionFile: "/s/departed.jsonl",
+		config: DEFAULT_CONFIG,
+		statePath: h.statePath,
+	});
+	assert.equal(rules.length, 9);
+	console.log("[dbg] exists:", existsSync(h.statePath));
+	try { console.log("[dbg] raw:", readFileSync(h.statePath, "utf8").slice(0, 120)); } catch (e) { console.log("[dbg] err:", e.message); }
+	console.log("[dbg] load:", JSON.stringify(loadRulesSnapshot(h.statePath, "current.jsonl")));
+	assert.deepEqual(loadRulesSnapshot(h.statePath, "current.jsonl"), rules);
+});
+
+test("resolve: -c style startup with an existing snapshot keeps it (no recompute)", () => {
+	// pi -c at process start fires reason "startup" with the SAME session
+	// file - the session's frozen bullets must not be recomputed away
+	const h = harness();
+	saveRulesSnapshot(h.statePath, "s1.jsonl", ["frozen-from-before"]);
+	const rules = resolveSessionRules({ reason: "startup", currentSessionFile: "/s/s1.jsonl", config: DEFAULT_CONFIG, statePath: h.statePath });
+	assert.deepEqual(rules, ["frozen-from-before"]);
 	h.clean();
 });
 
@@ -138,7 +167,7 @@ test("resolve: no session file (print mode) computes without persisting", () => 
 	const h = harness();
 	const rules = resolveSessionRules({ reason: "startup", config: DEFAULT_CONFIG, statePath: h.statePath });
 	assert.equal(rules.length, 9);
-	assert.equal(Object.keys(h.read()).length, 0, "nothing persisted without a session key");
+	assert.equal(existsSync(h.statePath), false, "no state file is created without a session key");
 	h.clean();
 });
 

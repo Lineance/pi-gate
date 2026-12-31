@@ -90,6 +90,15 @@ test("transfer stand-down: execution channel still blocks under uncertain parse"
 	assert.equal(v.action, "block");
 });
 
+test("transfer stand-down: MIXED-CASE execution channel still blocks under uncertain parse", async () => {
+	// regression (review finding): the stand-down executionChannel check was
+	// case-sensitive, so 'SSH' slipped through where 'ssh' would have blocked
+	const cmd = "echo $?; SSH user@host x";
+	assert.equal(analyzeSegments(cmd).uncertain, true);
+	const v = await verdict(cmd);
+	assert.equal(v.action, "block");
+});
+
 test("transfer stand-down: transfer=block still blocks uncertain scp", async () => {
 	const cfg = { ...DEFAULT_CONFIG, guards: { ...DEFAULT_CONFIG.guards, ssh: { ...DEFAULT_CONFIG.guards.ssh, transfer: "block" as const } } };
 	const cmd = "echo $?; scp /tmp/a host:/tmp/b";
