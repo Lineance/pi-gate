@@ -22,19 +22,37 @@ export function buildRuleBullets(config: GateConfig): string[] {
 			.filter((line) => line.length > 0);
 	}
 
+	// Themed bullets: related guards share one line so the rules section stays
+	// lean (<=6 lines on the default config). Each line composes only the
+	// clauses whose guard is enabled; disabling a guard drops just its clause.
 	const g = config.guards;
 	const bullets: string[] = [];
-	if (g.chain.enabled) bullets.push("Run one command per tool call");
-	if (g.nested.enabled) bullets.push("Never hide commands in interpreter one-liners or shell wrappers");
-	if (g.allowlist.enabled) bullets.push("Only allowlisted commands may run; ask to extend the allowlist");
-	if (g.ssh.enabled) bullets.push("Never run raw ssh in bash; do remote work via the ssh_* tools");
-	if (g.path.enabled) bullets.push("Use absolute paths for destructive commands");
-	if (g.secrets.enabled) bullets.push("Never read, move, or copy credential files; ask the user instead");
-	if (g.writeScope.enabled) bullets.push("Keep every write inside the configured write scopes");
-	if (g.interactive.enabled) bullets.push("Run interactive programs with non-interactive flags only");
-	if (g.danger.enabled) bullets.push("Never attempt deny-listed destructive operations");
-	if (g.git.enabled) bullets.push("Never force-push, rewrite history, or delete protected branches");
-	if (g.selfConfig.enabled) bullets.push("Gate policy files are read-only; propose changes via gate_policy");
+	const add = (...clauses: Array<string | false | undefined>) => {
+		const line = clauses.filter((clause): clause is string => typeof clause === "string").join("; ");
+		if (line) bullets.push(line.charAt(0).toUpperCase() + line.slice(1));
+	};
+
+	add(
+		g.chain.enabled && "run one command per tool call",
+		g.nested.enabled && "no interpreter one-liners or shell wrappers",
+	);
+	add(
+		g.allowlist.enabled && "only allowlisted commands may run",
+		g.danger.enabled && "no deny-listed destructive operations",
+	);
+	add(
+		g.path.enabled && "use absolute paths for destructive commands",
+		g.writeScope.enabled && "keep every write inside the configured write scopes",
+	);
+	add(g.secrets.enabled && "never read, move, or copy credential files - ask the user instead");
+	add(
+		g.ssh.enabled && "never run raw ssh in bash (use the ssh_* tools)",
+		g.interactive.enabled && "run interactive programs non-interactively",
+	);
+	add(
+		g.git.enabled && "never force-push, rewrite history, or delete protected branches",
+		g.selfConfig.enabled && "gate policy files are read-only - propose changes via gate_policy",
+	);
 	return bullets;
 }
 

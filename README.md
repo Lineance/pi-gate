@@ -138,17 +138,19 @@ reload  clear grants  close
 
 ## Prompt rules are bound to guard state
 
-Every enabled guard contributes its own one-line fragment to the system prompt; **disabled guards inject nothing**:
+Related enabled guards share one themed line — the template caps at **6 bullets** (default config lands exactly at 6); **disabled guards contribute nothing**:
 
 ```
 [gate policy]
-1. Run one command per tool call. No chaining, substitution, subshells, control flow, or heredocs.
-2. Never hide commands inside bash -c or interpreter one-liners.
-3. Only commands in the project allowlist are permitted.
-...
+1. Run one command per tool call; no interpreter one-liners or shell wrappers.
+2. Only allowlisted commands may run; no deny-listed destructive operations.
+3. Use absolute paths for destructive commands; keep every write inside the configured write scopes.
+4. Never read, move, or copy credential files - ask the user instead.
+5. Never run raw ssh in bash (use the ssh_* tools); run interactive programs non-interactively.
+6. Never force-push, rewrite history, or delete protected branches; gate policy files are read-only - propose changes via gate_policy.
 ```
 
-- `guards.chain` off → the single-command rule disappears; everything off → zero injection.
+- `guards.X` off → only that guard's clause disappears; everything off → zero injection.
 - Rules register into pi's NATIVE `<rules>` section via `systemPromptOptions.promptGuidelines` (minimal one-line bullets, no prefix).
 - **Frozen per session**: bullets are computed once at session start and snapshotted (`gate-rules-state.json`, keyed by session file); resume/fork inherits the originating snapshot; mid-session config changes, panel toggles, and gate_policy patches never rewrite the prompt (prompt-cache stability). A genuinely new session recomputes.
 - `promptRules.mode: "off"` disables injection entirely (frozen as none); `promptRules.text` overrides the composition with your own lines (one bullet per line).

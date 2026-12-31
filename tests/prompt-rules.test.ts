@@ -25,14 +25,19 @@ function cfgWith(guardOverrides: Record<string, unknown> = {}, promptRules: Reco
 
 // ---------- buildRuleBullets ----------
 
-test("bullets: one minimal imperative line per enabled guard, no prefixes", () => {
+test("bullets: themed merged lines, one per guard group, no prefixes", () => {
 	const bullets = buildRuleBullets(DEFAULT_CONFIG);
-	assert.equal(bullets.length, 9, "11 guards - allowlist/writeScope off by default = 9 bullets");
+	// 9 default-on guards merged into themed lines: chain+nested, danger
+	// (allowlist off), path, secrets, ssh+interactive, git+selfConfig = 6
+	// lines - the template cap. Enabling allowlist still keeps it at 6.
+	assert.equal(bullets.length, 6, "default guards merge into 6 themed bullets");
 	assert.ok(bullets.every((b) => !b.startsWith("gate:")), "no gate: prefix");
-	assert.ok(bullets.every((b) => b.length > 0 && b.length < 80), "each bullet is a short single line");
-	assert.ok(bullets.some((b) => /one command per tool call/i.test(b)), "chain rule present");
-	assert.ok(bullets.some((b) => /credential files/i.test(b)), "secrets rule present");
-	assert.ok(bullets.some((b) => /protected branches/i.test(b)), "git rule present");
+	assert.ok(bullets.every((b) => b.length > 0 && b.length < 140), "each bullet is a short single line (merged lines run longer)");
+	assert.ok(bullets.some((b) => /one command per tool call/i.test(b)), "chain clause present");
+	assert.ok(bullets.some((b) => /interpreter one-liners/i.test(b)), "nested clause present");
+	assert.ok(bullets.some((b) => /credential files/i.test(b)), "secrets clause present");
+	assert.ok(bullets.some((b) => /protected branches/i.test(b)), "git clause present");
+	assert.ok(bullets.some((b) => /gate_policy/i.test(b)), "selfConfig clause present");
 });
 
 test("bullets: disabled guards contribute nothing", () => {
@@ -75,7 +80,7 @@ function harness() {
 test("resolve: startup computes from config and persists under the session key", () => {
 	const h = harness();
 	const rules = resolveSessionRules({ reason: "startup", currentSessionFile: "/s/s1.jsonl", config: DEFAULT_CONFIG, statePath: h.statePath });
-	assert.equal(rules.length, 9);
+	assert.equal(rules.length, 6);
 	const raw = (() => { try { return readFileSync(h.statePath, "utf-8"); } catch (e) { return `READ-ERR: ${(e as Error).message}`; } })();
 	const reloaded = loadRulesSnapshot(h.statePath, "s1.jsonl");
 	assert.deepEqual(reloaded, rules);
@@ -108,7 +113,7 @@ test("resolve: resume without an own snapshot computes fresh", () => {
 		config: DEFAULT_CONFIG,
 		statePath: h.statePath,
 	});
-	assert.equal(rules.length, 9);
+	assert.equal(rules.length, 6);
 	console.log("[dbg] exists:", existsSync(h.statePath));
 	try { console.log("[dbg] raw:", readFileSync(h.statePath, "utf8").slice(0, 120)); } catch (e) { console.log("[dbg] err:", e.message); }
 	console.log("[dbg] load:", JSON.stringify(loadRulesSnapshot(h.statePath, "current.jsonl")));
@@ -149,7 +154,7 @@ test("resolve: missing snapshot degrades to compute + persist", () => {
 		config: DEFAULT_CONFIG,
 		statePath: h.statePath,
 	});
-	assert.equal(rules.length, 9);
+	assert.equal(rules.length, 6);
 	const reloaded = loadRulesSnapshot(h.statePath, "old.jsonl");
 	assert.deepEqual(reloaded, rules);
 	h.clean();
@@ -166,7 +171,7 @@ test("resolve: reload keeps the session's existing snapshot", () => {
 test("resolve: no session file (print mode) computes without persisting", () => {
 	const h = harness();
 	const rules = resolveSessionRules({ reason: "startup", config: DEFAULT_CONFIG, statePath: h.statePath });
-	assert.equal(rules.length, 9);
+	assert.equal(rules.length, 6);
 	assert.equal(existsSync(h.statePath), false, "no state file is created without a session key");
 	h.clean();
 });
